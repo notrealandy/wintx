@@ -1,0 +1,4 @@
+[package]
+name = "wintx"
+version = "0.1.0"
+description = "Lightweight native windowing library for Tox"

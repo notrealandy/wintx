@@ -1,0 +1,1067 @@
+import macos:appkit
+
+pub enum EventKind
+  EVENT_NONE = 0
+  EVENT_CLOSE
+  EVENT_RESIZE
+  EVENT_KEY_DOWN
+  EVENT_KEY_UP
+  EVENT_MOUSE_DOWN
+  EVENT_MOUSE_UP
+  EVENT_MOUSE_MOVE
+  EVENT_MOUSE_SCROLL
+end
+
+pub enum MouseButton
+  MOUSE_NONE = 0
+  MOUSE_LEFT
+  MOUSE_RIGHT
+  MOUSE_MIDDLE
+end
+
+pub enum BlurStyle
+  BLUR_NONE = 0
+  BLUR_HUD
+  BLUR_SIDEBAR
+  BLUR_POPOVER
+  BLUR_UNDER_WINDOW
+  BLUR_FULLSCREEN_UI
+  BLUR_MENU
+end
+
+pub enum TitlebarStyle
+  TITLEBAR_DEFAULT = 0
+  TITLEBAR_HIDDEN_TITLE
+  TITLEBAR_FULL_CONTENT
+  TITLEBAR_SEAMLESS
+  TITLEBAR_BORDERLESS
+end
+
+pub enum KeyCode
+  KEY_UNKNOWN = 0
+  KEY_A
+  KEY_B
+  KEY_C
+  KEY_D
+  KEY_E
+  KEY_F
+  KEY_G
+  KEY_H
+  KEY_I
+  KEY_J
+  KEY_K
+  KEY_L
+  KEY_M
+  KEY_N
+  KEY_O
+  KEY_P
+  KEY_Q
+  KEY_R
+  KEY_S
+  KEY_T
+  KEY_U
+  KEY_V
+  KEY_W
+  KEY_X
+  KEY_Y
+  KEY_Z
+  KEY_0
+  KEY_1
+  KEY_2
+  KEY_3
+  KEY_4
+  KEY_5
+  KEY_6
+  KEY_7
+  KEY_8
+  KEY_9
+  KEY_SPACE
+  KEY_ENTER
+  KEY_ESCAPE
+  KEY_TAB
+  KEY_BACKSPACE
+  KEY_LEFT
+  KEY_RIGHT
+  KEY_UP
+  KEY_DOWN
+  KEY_MINUS
+  KEY_EQUAL
+  KEY_LEFT_BRACKET
+  KEY_RIGHT_BRACKET
+  KEY_BACKSLASH
+  KEY_SEMICOLON
+  KEY_APOSTROPHE
+  KEY_COMMA
+  KEY_PERIOD
+  KEY_SLASH
+  KEY_GRAVE
+  KEY_LEFT_SHIFT
+  KEY_RIGHT_SHIFT
+  KEY_LEFT_CTRL
+  KEY_RIGHT_CTRL
+  KEY_LEFT_ALT
+  KEY_RIGHT_ALT
+  KEY_LEFT_SUPER
+  KEY_RIGHT_SUPER
+  KEY_CAPS_LOCK
+  KEY_DELETE
+  KEY_HOME
+  KEY_END
+  KEY_PAGE_UP
+  KEY_PAGE_DOWN
+  KEY_F1
+  KEY_F2
+  KEY_F3
+  KEY_F4
+  KEY_F5
+  KEY_F6
+  KEY_F7
+  KEY_F8
+  KEY_F9
+  KEY_F10
+  KEY_F11
+  KEY_F12
+end
+
+pub struct Event
+  kind int64
+  key int64
+  key_code int64
+  button int64
+  mouse_x float
+  mouse_y float
+  scroll_x float
+  scroll_y float
+end
+
+pub struct WindowConfig
+  title string
+  x float
+  y float
+  width float
+  height float
+  resizable bool
+  is_centered bool
+  blur_style int64
+  titlebar_style int64
+  has_dark_mode bool
+  dark_mode bool
+  is_transparent bool
+  opacity float
+  always_on_top bool
+  has_shadow bool
+  movable_by_bg bool
+end
+
+pub struct Menu
+  handle *void
+end
+
+pub struct Window
+  handle *void
+  app_handle *void
+  mode_handle *void
+  title string
+  x float
+  y float
+  width float
+  height float
+  resizable bool
+  is_open bool
+  last_mods uint64
+end
+
+pub fun new() WindowConfig
+  return WindowConfig(
+    "Tox Window",
+    100.0,
+    100.0,
+    800.0,
+    600.0,
+    true,
+    false,
+    BLUR_NONE,
+    TITLEBAR_DEFAULT,
+    false,
+    false,
+    false,
+    1.0,
+    false,
+    true,
+    false
+  )
+end
+
+pub fun config(title string, width float, height float) WindowConfig
+  return WindowConfig(
+    title,
+    100.0,
+    100.0,
+    width,
+    height,
+    true,
+    false,
+    BLUR_NONE,
+    TITLEBAR_DEFAULT,
+    false,
+    false,
+    false,
+    1.0,
+    false,
+    true,
+    false
+  )
+end
+
+pub fun title(mut cfg WindowConfig, value string) WindowConfig
+  cfg.title = value
+  return cfg
+end
+
+pub fun width(mut cfg WindowConfig, value float) WindowConfig
+  cfg.width = value
+  return cfg
+end
+
+pub fun height(mut cfg WindowConfig, value float) WindowConfig
+  cfg.height = value
+  return cfg
+end
+
+pub fun size(mut cfg WindowConfig, w float, h float) WindowConfig
+  cfg.width = w
+  cfg.height = h
+  return cfg
+end
+
+pub fun pos(mut cfg WindowConfig, x float, y float) WindowConfig
+  cfg.x = x
+  cfg.y = y
+  cfg.is_centered = false
+  return cfg
+end
+
+pub fun centered(mut cfg WindowConfig) WindowConfig
+  cfg.is_centered = true
+  return cfg
+end
+
+pub fun resizable(mut cfg WindowConfig, enabled bool) WindowConfig
+  cfg.resizable = enabled
+  return cfg
+end
+
+pub fun blur(mut cfg WindowConfig, style int64) WindowConfig
+  cfg.blur_style = style
+  return cfg
+end
+
+pub fun titlebar(mut cfg WindowConfig, style int64) WindowConfig
+  cfg.titlebar_style = style
+  return cfg
+end
+
+pub fun dark_mode(mut cfg WindowConfig, enabled bool) WindowConfig
+  cfg.has_dark_mode = true
+  cfg.dark_mode = enabled
+  return cfg
+end
+
+pub fun transparent(mut cfg WindowConfig, enabled bool) WindowConfig
+  cfg.is_transparent = enabled
+  return cfg
+end
+
+pub fun opacity(mut cfg WindowConfig, alpha float) WindowConfig
+  cfg.opacity = alpha
+  return cfg
+end
+
+pub fun always_on_top(mut cfg WindowConfig, enabled bool) WindowConfig
+  cfg.always_on_top = enabled
+  return cfg
+end
+
+pub fun shadow(mut cfg WindowConfig, enabled bool) WindowConfig
+  cfg.has_shadow = enabled
+  return cfg
+end
+
+pub fun movable_by_background(mut cfg WindowConfig, enabled bool) WindowConfig
+  cfg.movable_by_bg = enabled
+  return cfg
+end
+
+pub fun create(&cfg WindowConfig) Window
+  unsafe
+    let app *void = appkit:appkit_init_app()
+    let mode *void = appkit:appkit_create_mode()
+    let handle *void = appkit:appkit_create_window(
+      cfg.title,
+      cfg.x,
+      cfg.y,
+      cfg.width,
+      cfg.height,
+      cfg.resizable
+    )
+    appkit:appkit_set_icon(app, "assets/icon.png")
+
+    let win Window = Window(handle, app, mode, cfg.title, cfg.x, cfg.y, cfg.width, cfg.height, cfg.resizable, true, 0)
+
+    if cfg.is_centered then
+      appkit:appkit_center(handle)
+    end
+    if cfg.has_dark_mode then
+      appkit:appkit_set_dark_mode(handle, cfg.dark_mode)
+    end
+    if cfg.blur_style != BLUR_NONE then
+      set_blur_style(&win, cfg.blur_style)
+    end
+    if cfg.titlebar_style != TITLEBAR_DEFAULT then
+      appkit:appkit_set_titlebar_style(handle, cfg.titlebar_style, cfg.resizable)
+    end
+    if cfg.is_transparent then
+      appkit:appkit_set_transparent(handle, true)
+    end
+    if cfg.opacity != 1.0 then
+      appkit:appkit_set_opacity(handle, cfg.opacity)
+    end
+    if cfg.always_on_top then
+      appkit:appkit_set_always_on_top(handle, true)
+    end
+    if !cfg.has_shadow then
+      appkit:appkit_set_shadow(handle, false)
+    end
+    if cfg.movable_by_bg then
+      appkit:appkit_set_movable_by_background(handle, true)
+    end
+
+    return win
+  end
+end
+
+pub fun set_title(mut win Window, title string)
+  win.title = title
+  unsafe
+    appkit:appkit_set_title(win.handle, title)
+  end
+end
+
+pub fun set_size(mut win Window, width float, height float)
+  win.width = width
+  win.height = height
+  unsafe
+    appkit:appkit_set_size(win.handle, width, height)
+  end
+end
+
+pub fun set_min_size(&win Window, width float, height float)
+  unsafe
+    appkit:appkit_set_min_size(win.handle, width, height)
+  end
+end
+
+pub fun set_max_size(&win Window, width float, height float)
+  unsafe
+    appkit:appkit_set_max_size(win.handle, width, height)
+  end
+end
+
+pub fun get_size(&win Window, mut out_w float, mut out_h float)
+  unsafe
+    appkit:appkit_get_size(win.handle, mut out_w, mut out_h)
+  end
+end
+
+pub fun native_window(&win Window) *void
+  return win.handle
+end
+
+pub fun native_view(&win Window) *void
+  unsafe
+    return appkit:appkit_get_content_view(win.handle)
+  end
+end
+
+pub fun backing_scale(&win Window) float
+  unsafe
+    return appkit:appkit_get_backing_scale(win.handle)
+  end
+end
+
+/*
+ * Register a live resize callback fired by AppKit on every drag-resize pixel.
+ * `slot` must outlive the window (keep it on the caller's stack frame).
+ */
+pub fun set_resize_slot(&win Window, slot *ResizeSlot)
+  unsafe
+    appkit:appkit_set_resize_callback(win.handle, slot)
+  end
+end
+
+/*
+ * Safe wrappers around AppKit's live-resize callback so applications never
+ * need `unsafe` blocks or raw `*void` casts. `slot` must outlive the window.
+ */
+pub fun make_resize_slot<T>(&state T, cb fun(*void, float, float)) ResizeSlot
+  unsafe
+    return ResizeSlot((&state) as *void, cb)
+  end
+end
+
+pub fun bind_resize(&win Window, &slot ResizeSlot)
+  unsafe
+    appkit:appkit_set_resize_callback(win.handle, &slot)
+  end
+end
+
+pub fun with_resize_ctx<T>(ctx *void, w float, h float, handler fun(mut T, float, float))
+  unsafe
+    let sp *T = ctx as *T
+    if sp == null then
+      return
+    end
+    let st T = *sp
+    handler(mut st, w, h)
+    *sp = st
+  end
+end
+
+pub fun next_event(mut win Window, mut out_ev Event) bool
+  if !win.is_open then
+    return false
+  end
+
+  let ev Event = poll_event(mut win)
+  if ev.kind == EVENT_NONE then
+    return false
+  end
+
+  out_ev = ev
+  return true
+end
+
+pub fun minimize(&win Window)
+  unsafe
+    appkit:appkit_minimize(win.handle)
+  end
+end
+
+pub fun toggle_fullscreen(&win Window)
+  unsafe
+    appkit:appkit_toggle_fullscreen(win.handle)
+  end
+end
+
+pub fun set_cursor_visible(visible bool)
+  unsafe
+    appkit:appkit_set_cursor_visible(visible)
+  end
+end
+
+pub fun set_icon(&win Window, path string)
+  unsafe
+    appkit:appkit_set_icon(win.app_handle, path)
+  end
+end
+
+pub fun set_app_menu(&win Window, app_name string) Menu
+  unsafe
+    let m *void = appkit:appkit_set_app_menu(win.app_handle, app_name)
+    return Menu(m)
+  end
+end
+
+pub fun add_menu(&win Window, title string) Menu
+  unsafe
+    let m *void = appkit:appkit_add_menu(win.app_handle, title)
+    return Menu(m)
+  end
+end
+
+pub fun add_menu_separator(&menu Menu)
+  unsafe
+    appkit:appkit_add_menu_separator(menu.handle)
+  end
+end
+
+pub fun add_menu_action(&menu Menu, title string, shortcut string, action string)
+  unsafe
+    appkit:appkit_add_menu_action(menu.handle, title, shortcut, action)
+  end
+end
+
+pub fun set_pos(mut win Window, x float, y float)
+  win.x = x
+  win.y = y
+  unsafe
+    appkit:appkit_set_pos(win.handle, x, y)
+  end
+end
+
+pub fun center(&win Window)
+  unsafe
+    appkit:appkit_center(win.handle)
+  end
+end
+
+pub fun set_background(&win Window, r float, g float, b float)
+  unsafe
+    appkit:appkit_set_background(win.handle, r, g, b)
+  end
+end
+
+pub fun set_opacity(&win Window, alpha float)
+  unsafe
+    appkit:appkit_set_opacity(win.handle, alpha)
+  end
+end
+
+pub fun set_transparent(&win Window, enabled bool)
+  unsafe
+    appkit:appkit_set_transparent(win.handle, enabled)
+  end
+end
+
+pub fun set_blur(&win Window, enabled bool)
+  unsafe
+    appkit:appkit_set_blur(win.handle, enabled)
+  end
+end
+
+pub fun set_blur_style(&win Window, style int64)
+  if style == BLUR_NONE then
+    unsafe
+      appkit:appkit_set_blur_material(win.handle, 0, false)
+    end
+    return
+  end
+
+  let mat int64 = 13
+  if style == BLUR_SIDEBAR then
+    mat = 7
+  else if style == BLUR_POPOVER then
+    mat = 6
+  else if style == BLUR_UNDER_WINDOW then
+    mat = 21
+  else if style == BLUR_FULLSCREEN_UI then
+    mat = 15
+  else if style == BLUR_MENU then
+    mat = 5
+  end
+
+  unsafe
+    appkit:appkit_set_blur_material(win.handle, mat, true)
+  end
+end
+
+pub fun set_titlebar_transparent(&win Window, enabled bool)
+  unsafe
+    appkit:appkit_set_titlebar_transparent(win.handle, enabled)
+  end
+end
+
+pub fun set_titlebar_style(&win Window, style int64)
+  unsafe
+    appkit:appkit_set_titlebar_style(win.handle, style, win.resizable)
+  end
+end
+
+pub fun set_dark_mode(&win Window, enabled bool)
+  unsafe
+    appkit:appkit_set_dark_mode(win.handle, enabled)
+  end
+end
+
+pub fun set_always_on_top(&win Window, enabled bool)
+  unsafe
+    appkit:appkit_set_always_on_top(win.handle, enabled)
+  end
+end
+
+pub fun set_shadow(&win Window, enabled bool)
+  unsafe
+    appkit:appkit_set_shadow(win.handle, enabled)
+  end
+end
+
+pub fun set_movable_by_background(&win Window, enabled bool)
+  unsafe
+    appkit:appkit_set_movable_by_background(win.handle, enabled)
+  end
+end
+
+pub fun show(&win Window)
+  unsafe
+    appkit:appkit_show(win.app_handle, win.handle)
+  end
+end
+
+pub fun hide(&win Window)
+  unsafe
+    appkit:appkit_hide(win.handle)
+  end
+end
+
+pub fun poll_event(mut win Window) Event
+  while true do
+    let raw_type int64 = 0
+    let key int64 = 0
+    let btn int64 = 0
+    let mx float = 0.0
+    let my float = 0.0
+    let sx float = 0.0
+    let sy float = 0.0
+
+    let mods uint64 = win.last_mods
+
+    unsafe
+      let got bool = appkit:appkit_next_event(
+        win.app_handle,
+        win.mode_handle,
+        mut mods,
+        mut raw_type,
+        mut key,
+        mut btn,
+        mut mx,
+        mut my,
+        mut sx,
+        mut sy
+      )
+      win.last_mods = mods
+
+      if win.is_open &&
+         !appkit:appkit_is_visible(win.handle) &&
+         !appkit:appkit_is_miniaturized(win.handle) then
+        win.is_open = false
+        return Event(EVENT_CLOSE, KEY_UNKNOWN, 0, MOUSE_NONE, 0.0, 0.0, 0.0, 0.0)
+      end
+
+      let cur_w float = 0.0
+      let cur_h float = 0.0
+      appkit:appkit_get_size(win.handle, mut cur_w, mut cur_h)
+      if cur_w > 0.0 &&
+         cur_h > 0.0 &&
+         (cur_w != win.width || cur_h != win.height) then
+        win.width = cur_w
+        win.height = cur_h
+        return Event(EVENT_RESIZE, KEY_UNKNOWN, 0, MOUSE_NONE, cur_w, cur_h, 0.0, 0.0)
+      end
+
+      if !got then
+        return Event(EVENT_NONE, KEY_UNKNOWN, 0, MOUSE_NONE, 0.0, 0.0, 0.0, 0.0)
+      end
+    end
+
+    if raw_type == 10 then
+      return Event(EVENT_KEY_DOWN, map_macos_key(key), key, MOUSE_NONE, 0.0, 0.0, 0.0, 0.0)
+    else if raw_type == 11 then
+      return Event(EVENT_KEY_UP, map_macos_key(key), key, MOUSE_NONE, 0.0, 0.0, 0.0, 0.0)
+    else if raw_type == 1 ||
+            raw_type == 3 ||
+            raw_type == 25 then
+      return Event(EVENT_MOUSE_DOWN, KEY_UNKNOWN, 0, btn, mx, my, 0.0, 0.0)
+    else if raw_type == 2 ||
+            raw_type == 4 ||
+            raw_type == 26 then
+      return Event(EVENT_MOUSE_UP, KEY_UNKNOWN, 0, btn, mx, my, 0.0, 0.0)
+    else if raw_type == 5 then
+      if mx >= 0.0 &&
+         mx <= win.width &&
+         my >= 0.0 &&
+         my <= win.height then
+        return Event(EVENT_MOUSE_MOVE, KEY_UNKNOWN, 0, MOUSE_NONE, mx, my, 0.0, 0.0)
+      end
+      continue
+    else if raw_type == 6 ||
+            raw_type == 7 ||
+            raw_type == 27 then
+      return Event(EVENT_MOUSE_MOVE, KEY_UNKNOWN, 0, MOUSE_NONE, mx, my, 0.0, 0.0)
+    else if raw_type == 22 then
+      return Event(EVENT_MOUSE_SCROLL, KEY_UNKNOWN, 0, MOUSE_NONE, 0.0, 0.0, sx, sy)
+    end
+
+    return Event(EVENT_NONE, KEY_UNKNOWN, 0, MOUSE_NONE, 0.0, 0.0, 0.0, 0.0)
+  end
+  return Event(EVENT_NONE, KEY_UNKNOWN, 0, MOUSE_NONE, 0.0, 0.0, 0.0, 0.0)
+end
+
+fun map_macos_key(kc int64) int64
+  if kc == 0 then
+    return KEY_A
+  else if kc == 11 then
+    return KEY_B
+  else if kc == 8 then
+    return KEY_C
+  else if kc == 2 then
+    return KEY_D
+  else if kc == 14 then
+    return KEY_E
+  else if kc == 3 then
+    return KEY_F
+  else if kc == 5 then
+    return KEY_G
+  else if kc == 4 then
+    return KEY_H
+  else if kc == 34 then
+    return KEY_I
+  else if kc == 38 then
+    return KEY_J
+  else if kc == 40 then
+    return KEY_K
+  else if kc == 37 then
+    return KEY_L
+  else if kc == 46 then
+    return KEY_M
+  else if kc == 45 then
+    return KEY_N
+  else if kc == 31 then
+    return KEY_O
+  else if kc == 35 then
+    return KEY_P
+  else if kc == 12 then
+    return KEY_Q
+  else if kc == 15 then
+    return KEY_R
+  else if kc == 1 then
+    return KEY_S
+  else if kc == 17 then
+    return KEY_T
+  else if kc == 32 then
+    return KEY_U
+  else if kc == 9 then
+    return KEY_V
+  else if kc == 13 then
+    return KEY_W
+  else if kc == 7 then
+    return KEY_X
+  else if kc == 16 then
+    return KEY_Y
+  else if kc == 6 then
+    return KEY_Z
+  else if kc == 29 then
+    return KEY_0
+  else if kc == 18 then
+    return KEY_1
+  else if kc == 19 then
+    return KEY_2
+  else if kc == 20 then
+    return KEY_3
+  else if kc == 21 then
+    return KEY_4
+  else if kc == 23 then
+    return KEY_5
+  else if kc == 22 then
+    return KEY_6
+  else if kc == 26 then
+    return KEY_7
+  else if kc == 28 then
+    return KEY_8
+  else if kc == 25 then
+    return KEY_9
+  else if kc == 49 then
+    return KEY_SPACE
+  else if kc == 36 then
+    return KEY_ENTER
+  else if kc == 53 then
+    return KEY_ESCAPE
+  else if kc == 48 then
+    return KEY_TAB
+  else if kc == 51 then
+    return KEY_BACKSPACE
+  else if kc == 123 then
+    return KEY_LEFT
+  else if kc == 124 then
+    return KEY_RIGHT
+  else if kc == 126 then
+    return KEY_UP
+  else if kc == 125 then
+    return KEY_DOWN
+  else if kc == 27 then
+    return KEY_MINUS
+  else if kc == 24 then
+    return KEY_EQUAL
+  else if kc == 33 then
+    return KEY_LEFT_BRACKET
+  else if kc == 30 then
+    return KEY_RIGHT_BRACKET
+  else if kc == 42 then
+    return KEY_BACKSLASH
+  else if kc == 41 then
+    return KEY_SEMICOLON
+  else if kc == 39 then
+    return KEY_APOSTROPHE
+  else if kc == 43 then
+    return KEY_COMMA
+  else if kc == 47 then
+    return KEY_PERIOD
+  else if kc == 44 then
+    return KEY_SLASH
+  else if kc == 50 then
+    return KEY_GRAVE
+  else if kc == 56 then
+    return KEY_LEFT_SHIFT
+  else if kc == 60 then
+    return KEY_RIGHT_SHIFT
+  else if kc == 59 then
+    return KEY_LEFT_CTRL
+  else if kc == 62 then
+    return KEY_RIGHT_CTRL
+  else if kc == 58 then
+    return KEY_LEFT_ALT
+  else if kc == 61 then
+    return KEY_RIGHT_ALT
+  else if kc == 55 then
+    return KEY_LEFT_SUPER
+  else if kc == 54 then
+    return KEY_RIGHT_SUPER
+  else if kc == 57 then
+    return KEY_CAPS_LOCK
+  else if kc == 117 then
+    return KEY_DELETE
+  else if kc == 115 then
+    return KEY_HOME
+  else if kc == 119 then
+    return KEY_END
+  else if kc == 116 then
+    return KEY_PAGE_UP
+  else if kc == 121 then
+    return KEY_PAGE_DOWN
+  else if kc == 122 then
+    return KEY_F1
+  else if kc == 120 then
+    return KEY_F2
+  else if kc == 99 then
+    return KEY_F3
+  else if kc == 118 then
+    return KEY_F4
+  else if kc == 96 then
+    return KEY_F5
+  else if kc == 97 then
+    return KEY_F6
+  else if kc == 98 then
+    return KEY_F7
+  else if kc == 100 then
+    return KEY_F8
+  else if kc == 101 then
+    return KEY_F9
+  else if kc == 109 then
+    return KEY_F10
+  else if kc == 103 then
+    return KEY_F11
+  else if kc == 111 then
+    return KEY_F12
+  end
+  return KEY_UNKNOWN
+end
+
+pub fun key_name(key int64) string
+  if key == KEY_A then
+    return "KEY_A"
+  else if key == KEY_B then
+    return "KEY_B"
+  else if key == KEY_C then
+    return "KEY_C"
+  else if key == KEY_D then
+    return "KEY_D"
+  else if key == KEY_E then
+    return "KEY_E"
+  else if key == KEY_F then
+    return "KEY_F"
+  else if key == KEY_G then
+    return "KEY_G"
+  else if key == KEY_H then
+    return "KEY_H"
+  else if key == KEY_I then
+    return "KEY_I"
+  else if key == KEY_J then
+    return "KEY_J"
+  else if key == KEY_K then
+    return "KEY_K"
+  else if key == KEY_L then
+    return "KEY_L"
+  else if key == KEY_M then
+    return "KEY_M"
+  else if key == KEY_N then
+    return "KEY_N"
+  else if key == KEY_O then
+    return "KEY_O"
+  else if key == KEY_P then
+    return "KEY_P"
+  else if key == KEY_Q then
+    return "KEY_Q"
+  else if key == KEY_R then
+    return "KEY_R"
+  else if key == KEY_S then
+    return "KEY_S"
+  else if key == KEY_T then
+    return "KEY_T"
+  else if key == KEY_U then
+    return "KEY_U"
+  else if key == KEY_V then
+    return "KEY_V"
+  else if key == KEY_W then
+    return "KEY_W"
+  else if key == KEY_X then
+    return "KEY_X"
+  else if key == KEY_Y then
+    return "KEY_Y"
+  else if key == KEY_Z then
+    return "KEY_Z"
+  else if key == KEY_0 then
+    return "KEY_0"
+  else if key == KEY_1 then
+    return "KEY_1"
+  else if key == KEY_2 then
+    return "KEY_2"
+  else if key == KEY_3 then
+    return "KEY_3"
+  else if key == KEY_4 then
+    return "KEY_4"
+  else if key == KEY_5 then
+    return "KEY_5"
+  else if key == KEY_6 then
+    return "KEY_6"
+  else if key == KEY_7 then
+    return "KEY_7"
+  else if key == KEY_8 then
+    return "KEY_8"
+  else if key == KEY_9 then
+    return "KEY_9"
+  else if key == KEY_SPACE then
+    return "KEY_SPACE"
+  else if key == KEY_ENTER then
+    return "KEY_ENTER"
+  else if key == KEY_ESCAPE then
+    return "KEY_ESCAPE"
+  else if key == KEY_TAB then
+    return "KEY_TAB"
+  else if key == KEY_BACKSPACE then
+    return "KEY_BACKSPACE"
+  else if key == KEY_LEFT then
+    return "KEY_LEFT"
+  else if key == KEY_RIGHT then
+    return "KEY_RIGHT"
+  else if key == KEY_UP then
+    return "KEY_UP"
+  else if key == KEY_DOWN then
+    return "KEY_DOWN"
+  else if key == KEY_MINUS then
+    return "KEY_MINUS"
+  else if key == KEY_EQUAL then
+    return "KEY_EQUAL"
+  else if key == KEY_LEFT_BRACKET then
+    return "KEY_LEFT_BRACKET"
+  else if key == KEY_RIGHT_BRACKET then
+    return "KEY_RIGHT_BRACKET"
+  else if key == KEY_BACKSLASH then
+    return "KEY_BACKSLASH"
+  else if key == KEY_SEMICOLON then
+    return "KEY_SEMICOLON"
+  else if key == KEY_APOSTROPHE then
+    return "KEY_APOSTROPHE"
+  else if key == KEY_COMMA then
+    return "KEY_COMMA"
+  else if key == KEY_PERIOD then
+    return "KEY_PERIOD"
+  else if key == KEY_SLASH then
+    return "KEY_SLASH"
+  else if key == KEY_GRAVE then
+    return "KEY_GRAVE"
+  else if key == KEY_LEFT_SHIFT then
+    return "KEY_LEFT_SHIFT"
+  else if key == KEY_RIGHT_SHIFT then
+    return "KEY_RIGHT_SHIFT"
+  else if key == KEY_LEFT_CTRL then
+    return "KEY_LEFT_CTRL"
+  else if key == KEY_RIGHT_CTRL then
+    return "KEY_RIGHT_CTRL"
+  else if key == KEY_LEFT_ALT then
+    return "KEY_LEFT_ALT"
+  else if key == KEY_RIGHT_ALT then
+    return "KEY_RIGHT_ALT"
+  else if key == KEY_LEFT_SUPER then
+    return "KEY_LEFT_SUPER"
+  else if key == KEY_RIGHT_SUPER then
+    return "KEY_RIGHT_SUPER"
+  else if key == KEY_CAPS_LOCK then
+    return "KEY_CAPS_LOCK"
+  else if key == KEY_DELETE then
+    return "KEY_DELETE"
+  else if key == KEY_HOME then
+    return "KEY_HOME"
+  else if key == KEY_END then
+    return "KEY_END"
+  else if key == KEY_PAGE_UP then
+    return "KEY_PAGE_UP"
+  else if key == KEY_PAGE_DOWN then
+    return "KEY_PAGE_DOWN"
+  else if key == KEY_F1 then
+    return "KEY_F1"
+  else if key == KEY_F2 then
+    return "KEY_F2"
+  else if key == KEY_F3 then
+    return "KEY_F3"
+  else if key == KEY_F4 then
+    return "KEY_F4"
+  else if key == KEY_F5 then
+    return "KEY_F5"
+  else if key == KEY_F6 then
+    return "KEY_F6"
+  else if key == KEY_F7 then
+    return "KEY_F7"
+  else if key == KEY_F8 then
+    return "KEY_F8"
+  else if key == KEY_F9 then
+    return "KEY_F9"
+  else if key == KEY_F10 then
+    return "KEY_F10"
+  else if key == KEY_F11 then
+    return "KEY_F11"
+  else if key == KEY_F12 then
+    return "KEY_F12"
+  end
+  return "KEY_UNKNOWN"
+end
+
+pub fun poll_events(mut win Window)
+  unsafe
+    appkit:appkit_poll_events(win.app_handle, win.mode_handle)
+    if win.is_open &&
+       !appkit:appkit_is_visible(win.handle) &&
+       !appkit:appkit_is_miniaturized(win.handle) then
+      win.is_open = false
+    end
+  end
+end
+
+pub fun is_open(&win Window) bool
+  return win.is_open
+end
+
+pub fun close(mut win Window)
+  if !win.is_open then
+    return
+  end
+  win.is_open = false
+  unsafe
+    appkit:appkit_close(win.handle)
+  end
+end
+
+pub fun destroy(move win Window)
+  unsafe
+    if win.mode_handle != null then
+      appkit:appkit_release(win.mode_handle)
+      win.mode_handle = null
+    end
+    if win.handle != null then
+      if win.is_open then
+        appkit:appkit_close(win.handle)
+      end
+      appkit:appkit_release(win.handle)
+      win.handle = null
+    end
+  end
+  win.is_open = false
+end

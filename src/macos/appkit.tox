@@ -1,0 +1,836 @@
+@os("macos")
+@link("objc")
+@framework("AppKit")
+
+pub struct NSPoint
+  x float
+  y float
+end
+
+pub struct NSSize
+  width float
+  height float
+end
+
+pub struct NSRect
+  x float
+  y float
+  width float
+  height float
+end
+
+extern fun objc_getClass(name *char) *void
+extern fun sel_registerName(name *char) *void
+extern fun objc_autoreleasePoolPush() *void
+extern fun objc_autoreleasePoolPop(pool *void)
+extern fun objc_allocateClassPair(super *void, name *char, extra uint64) *void
+extern fun class_addMethod(cls *void, sel *void, imp *void, types *char) int8
+extern fun objc_registerClassPair(cls *void)
+extern fun objc_setAssociatedObject(obj *void, key *void, val *void, policy uint64)
+extern fun objc_getAssociatedObject(obj *void, key *void) *void
+
+extern fun objc_msgSend(self *void, op *void) *void as msg_id
+extern fun objc_msgSend(self *void, op *void) int8 as msg_bool
+extern fun objc_msgSend(self *void, op *void) uint64 as msg_u64
+extern fun objc_msgSend(self *void, op *void) uint16 as msg_u16
+extern fun objc_msgSend(self *void, op *void) float as msg_f64
+extern fun objc_msgSend(self *void, op *void) NSPoint as msg_point
+extern fun objc_msgSend(self *void, op *void) NSRect as msg_rect
+extern fun objc_msgSend(self *void, op *void) as msg_void
+extern fun objc_msgSend(self *void, op *void, val *char) *void as msg_id_cstr
+extern fun objc_msgSend(self *void, op *void, val *void) *void as msg_id_id
+extern fun objc_msgSend(self *void, op *void, val int64) int8 as msg_bool_i64
+extern fun objc_msgSend(self *void, op *void, val *void) as msg_void_id
+extern fun objc_msgSend(self *void, op *void, val int8) as msg_void_bool
+extern fun objc_msgSend(self *void, op *void, val int64) as msg_void_i64
+extern fun objc_msgSend(self *void, op *void, val float) as msg_void_f64
+extern fun objc_msgSend(self *void, op *void, sz NSSize) as msg_void_size
+extern fun objc_msgSend(self *void, op *void, pt NSPoint) as msg_void_point
+extern fun objc_msgSend(self *void, op *void, r float, g float, b float, a float) *void as msg_color_rgba
+extern fun objc_msgSend(self *void, op *void, title *void, action *void, key_eq *void) *void as msg_init_menu_item
+extern fun objc_msgSend(self *void, op *void, frame NSRect) *void as msg_init_rect
+extern fun objc_msgSend(self *void, op *void, frame NSRect, style uint64, backing uint64, defer int8) *void as msg_init_win
+extern fun objc_msgSend(self *void, op *void, mask uint64, until_date *void, mode *void, dequeue int8) *void as msg_next_event
+
+fun ns_string(text string) *void
+  unsafe
+    return msg_id_cstr(
+      objc_getClass("NSString" as *char),
+      sel_registerName("stringWithUTF8String:" as *char),
+      text as *char
+    )
+  end
+end
+
+pub fun appkit_init_app() *void
+  unsafe
+    let app *void = msg_id(
+      objc_getClass("NSApplication" as *char),
+      sel_registerName("sharedApplication" as *char)
+    )
+    msg_bool_i64(app, sel_registerName("setActivationPolicy:" as *char), 0)
+    msg_void(app, sel_registerName("finishLaunching" as *char))
+    return app
+  end
+end
+
+pub fun appkit_create_window(
+  title string,
+  x float,
+  y float,
+  width float,
+  height float,
+  resizable bool
+) *void
+  /*
+   * NSWindowStyleMask:
+   *   Titled (1) | Closable (2) | Miniaturizable (4) | Resizable (8)
+   */
+  let style uint64 = 7
+  if resizable then
+    style = 15
+  end
+
+  unsafe
+    let win *void = msg_id(
+      objc_getClass("NSWindow" as *char),
+      sel_registerName("alloc" as *char)
+    )
+    let frame NSRect = NSRect(x, y, width, height)
+    win = msg_init_win(
+      win,
+      sel_registerName("initWithContentRect:styleMask:backing:defer:" as *char),
+      frame,
+      style,
+      2,
+      0
+    )
+    msg_void_bool(win, sel_registerName("setReleasedWhenClosed:" as *char), 0)
+    msg_void_bool(win, sel_registerName("setAcceptsMouseMovedEvents:" as *char), 1)
+    msg_void_id(win, sel_registerName("setTitle:" as *char), ns_string(title))
+    return win
+  end
+end
+
+pub fun appkit_set_title(win *void, title string)
+  unsafe
+    if win == null then
+      return
+    end
+    msg_void_id(win, sel_registerName("setTitle:" as *char), ns_string(title))
+  end
+end
+
+pub fun appkit_set_size(win *void, width float, height float)
+  unsafe
+    if win == null then
+      return
+    end
+    let sz NSSize = NSSize(width, height)
+    msg_void_size(win, sel_registerName("setContentSize:" as *char), sz)
+  end
+end
+
+pub fun appkit_set_min_size(win *void, width float, height float)
+  unsafe
+    if win == null then
+      return
+    end
+    let sz NSSize = NSSize(width, height)
+    msg_void_size(win, sel_registerName("setContentMinSize:" as *char), sz)
+  end
+end
+
+pub fun appkit_set_max_size(win *void, width float, height float)
+  unsafe
+    if win == null then
+      return
+    end
+    let sz NSSize = NSSize(width, height)
+    msg_void_size(win, sel_registerName("setContentMaxSize:" as *char), sz)
+  end
+end
+
+pub fun appkit_get_size(win *void, mut out_w float, mut out_h float)
+  out_w = 0.0
+  out_h = 0.0
+  unsafe
+    if win == null then
+      return
+    end
+    let cv *void = msg_id(win, sel_registerName("contentView" as *char))
+    if cv == null then
+      return
+    end
+    let fr NSRect = msg_rect(cv, sel_registerName("frame" as *char))
+    out_w = fr.width
+    out_h = fr.height
+  end
+end
+
+pub fun appkit_minimize(win *void)
+  unsafe
+    if win == null then
+      return
+    end
+    msg_void_id(win, sel_registerName("miniaturize:" as *char), null)
+  end
+end
+
+pub fun appkit_toggle_fullscreen(win *void)
+  unsafe
+    if win == null then
+      return
+    end
+    msg_void_id(win, sel_registerName("toggleFullScreen:" as *char), null)
+  end
+end
+
+pub fun appkit_set_cursor_visible(visible bool)
+  unsafe
+    let cls *void = objc_getClass("NSCursor" as *char)
+    if visible then
+      msg_void(cls, sel_registerName("unhide" as *char))
+    else
+      msg_void(cls, sel_registerName("hide" as *char))
+    end
+  end
+end
+
+pub fun appkit_set_pos(win *void, x float, y float)
+  unsafe
+    if win == null then
+      return
+    end
+    let pt NSPoint = NSPoint(x, y)
+    msg_void_point(win, sel_registerName("setFrameOrigin:" as *char), pt)
+  end
+end
+
+pub fun appkit_center(win *void)
+  unsafe
+    if win == null then
+      return
+    end
+    msg_void(win, sel_registerName("center" as *char))
+  end
+end
+
+pub fun appkit_set_icon(app *void, path string)
+  unsafe
+    if app == null ||
+       path.len == 0 then
+      return
+    end
+    let img *void = msg_id(
+      objc_getClass("NSImage" as *char),
+      sel_registerName("alloc" as *char)
+    )
+    img = msg_id_id(img, sel_registerName("initWithContentsOfFile:" as *char), ns_string(path))
+    if img != null then
+      msg_void_id(app, sel_registerName("setApplicationIconImage:" as *char), img)
+    end
+  end
+end
+
+pub fun appkit_ensure_menubar(app *void) *void
+  unsafe
+    if app == null then
+      return null
+    end
+    let bar *void = msg_id(app, sel_registerName("mainMenu" as *char))
+    if bar != null then
+      return bar
+    end
+    bar = msg_id(objc_getClass("NSMenu" as *char), sel_registerName("alloc" as *char))
+    bar = msg_id(bar, sel_registerName("init" as *char))
+    msg_void_id(app, sel_registerName("setMainMenu:" as *char), bar)
+    return bar
+  end
+end
+
+pub fun appkit_add_menu(app *void, title string) *void
+  unsafe
+    let bar *void = appkit_ensure_menubar(app)
+    if bar == null then
+      return null
+    end
+    let item *void = msg_id(objc_getClass("NSMenuItem" as *char), sel_registerName("alloc" as *char))
+    item = msg_id(item, sel_registerName("init" as *char))
+    msg_void_id(bar, sel_registerName("addItem:" as *char), item)
+
+    let menu *void = msg_id(objc_getClass("NSMenu" as *char), sel_registerName("alloc" as *char))
+    menu = msg_id_id(menu, sel_registerName("initWithTitle:" as *char), ns_string(title))
+    msg_void_id(item, sel_registerName("setSubmenu:" as *char), menu)
+    return menu
+  end
+end
+
+pub fun appkit_add_menu_separator(menu *void)
+  unsafe
+    if menu == null then
+      return
+    end
+    let sep *void = msg_id(objc_getClass("NSMenuItem" as *char), sel_registerName("separatorItem" as *char))
+    msg_void_id(menu, sel_registerName("addItem:" as *char), sep)
+  end
+end
+
+pub fun appkit_add_menu_action(menu *void, title string, shortcut string, action_sel string)
+  unsafe
+    if menu == null then
+      return
+    end
+    let item *void = msg_id(objc_getClass("NSMenuItem" as *char), sel_registerName("alloc" as *char))
+    item = msg_init_menu_item(
+      item,
+      sel_registerName("initWithTitle:action:keyEquivalent:" as *char),
+      ns_string(title),
+      sel_registerName(action_sel as *char),
+      ns_string(shortcut)
+    )
+    msg_void_id(menu, sel_registerName("addItem:" as *char), item)
+  end
+end
+
+pub fun appkit_set_app_menu(app *void, app_name string) *void
+  unsafe
+    let menu *void = appkit_add_menu(app, app_name)
+    if menu == null then
+      return null
+    end
+    appkit_add_menu_action(menu, "Minimize", "m", "miniaturize:")
+    appkit_add_menu_action(menu, "Toggle Fullscreen", "f", "toggleFullScreen:")
+    appkit_add_menu_separator(menu)
+    appkit_add_menu_action(menu, "Hide |app_name|", "h", "hide:")
+    appkit_add_menu_action(menu, "Show All", "", "unhideAllApplications:")
+    appkit_add_menu_separator(menu)
+    appkit_add_menu_action(menu, "Quit |app_name|", "q", "terminate:")
+    return menu
+  end
+end
+
+pub fun appkit_set_background(win *void, r float, g float, b float)
+  unsafe
+    if win == null then
+      return
+    end
+    let color *void = msg_color_rgba(
+      objc_getClass("NSColor" as *char),
+      sel_registerName("colorWithRed:green:blue:alpha:" as *char),
+      r,
+      g,
+      b,
+      1.0
+    )
+    msg_void_id(win, sel_registerName("setBackgroundColor:" as *char), color)
+  end
+end
+
+pub fun appkit_set_opacity(win *void, alpha float)
+  unsafe
+    if win == null then
+      return
+    end
+    msg_void_f64(win, sel_registerName("setAlphaValue:" as *char), alpha)
+  end
+end
+
+pub fun appkit_set_transparent(win *void, enabled bool)
+  unsafe
+    if win == null then
+      return
+    end
+    if enabled then
+      msg_void_bool(win, sel_registerName("setOpaque:" as *char), 0)
+      let clear *void = msg_id(
+        objc_getClass("NSColor" as *char),
+        sel_registerName("clearColor" as *char)
+      )
+      msg_void_id(win, sel_registerName("setBackgroundColor:" as *char), clear)
+    else
+      msg_void_bool(win, sel_registerName("setOpaque:" as *char), 1)
+    end
+  end
+end
+
+pub fun appkit_set_blur_material(win *void, material int64, enabled bool)
+  unsafe
+    if win == null then
+      return
+    end
+    let cv *void = msg_id(win, sel_registerName("contentView" as *char))
+    let frame NSRect = NSRect(0.0, 0.0, 800.0, 600.0)
+    if cv != null then
+      frame = msg_rect(cv, sel_registerName("frame" as *char))
+    end
+
+    if enabled then
+      msg_void_bool(win, sel_registerName("setOpaque:" as *char), 0)
+      let bg *void = msg_id(
+        objc_getClass("NSColor" as *char),
+        sel_registerName("windowBackgroundColor" as *char)
+      )
+      msg_void_id(win, sel_registerName("setBackgroundColor:" as *char), bg)
+      msg_void_bool(win, sel_registerName("setTitlebarAppearsTransparent:" as *char), 0)
+      let v *void = msg_id(
+        objc_getClass("NSVisualEffectView" as *char),
+        sel_registerName("alloc" as *char)
+      )
+      v = msg_init_rect(v, sel_registerName("initWithFrame:" as *char), frame)
+      /*
+       * BlendingMode 0 = BehindWindow, State 1 = Active,
+       * AutoresizingMask 18 = Width | Height Sizable
+       */
+      msg_void_i64(v, sel_registerName("setMaterial:" as *char), material)
+      msg_void_i64(v, sel_registerName("setBlendingMode:" as *char), 0)
+      msg_void_i64(v, sel_registerName("setState:" as *char), 1)
+      msg_void_i64(v, sel_registerName("setAutoresizingMask:" as *char), 18)
+      msg_void_id(win, sel_registerName("setContentView:" as *char), v)
+    else
+      let plain *void = msg_id(
+        objc_getClass("NSView" as *char),
+        sel_registerName("alloc" as *char)
+      )
+      plain = msg_init_rect(plain, sel_registerName("initWithFrame:" as *char), frame)
+      msg_void_i64(plain, sel_registerName("setAutoresizingMask:" as *char), 18)
+      msg_void_id(win, sel_registerName("setContentView:" as *char), plain)
+      appkit_set_transparent(win, false)
+    end
+  end
+end
+
+pub fun appkit_set_blur(win *void, enabled bool)
+  appkit_set_blur_material(win, 13, enabled)
+end
+
+pub fun appkit_set_titlebar_transparent(win *void, enabled bool)
+  unsafe
+    if win == null then
+      return
+    end
+    let flag int8 = 0
+    if enabled then
+      flag = 1
+    end
+    msg_void_bool(win, sel_registerName("setTitlebarAppearsTransparent:" as *char), flag)
+  end
+end
+
+pub fun appkit_set_titlebar_style(win *void, style int64, resizable bool)
+  unsafe
+    if win == null then
+      return
+    end
+    /*
+     * NSWindowStyleMask:
+     *   Borderless = 0, Titled|Closable|Miniaturizable = 7, Resizable = 8,
+     *   FullSizeContentView = 32768
+     */
+    let base_mask int64 = 7
+    if resizable then
+      base_mask = 15
+    end
+
+    if style == 0 then
+      msg_void_i64(win, sel_registerName("setStyleMask:" as *char), base_mask)
+      msg_void_i64(win, sel_registerName("setTitleVisibility:" as *char), 0)
+      msg_void_bool(win, sel_registerName("setTitlebarAppearsTransparent:" as *char), 0)
+    else if style == 1 then
+      msg_void_i64(win, sel_registerName("setStyleMask:" as *char), base_mask)
+      msg_void_i64(win, sel_registerName("setTitleVisibility:" as *char), 1)
+      msg_void_bool(win, sel_registerName("setTitlebarAppearsTransparent:" as *char), 0)
+    else if style == 2 then
+      msg_void_i64(win, sel_registerName("setStyleMask:" as *char), base_mask + 32768)
+      msg_void_i64(win, sel_registerName("setTitleVisibility:" as *char), 0)
+      msg_void_bool(win, sel_registerName("setTitlebarAppearsTransparent:" as *char), 1)
+    else if style == 3 then
+      msg_void_i64(win, sel_registerName("setStyleMask:" as *char), base_mask + 32768)
+      msg_void_i64(win, sel_registerName("setTitleVisibility:" as *char), 1)
+      msg_void_bool(win, sel_registerName("setTitlebarAppearsTransparent:" as *char), 1)
+    else if style == 4 then
+      msg_void_i64(win, sel_registerName("setStyleMask:" as *char), 0)
+    end
+  end
+end
+
+pub fun appkit_set_dark_mode(win *void, enabled bool)
+  unsafe
+    if win == null then
+      return
+    end
+    let name string = "NSAppearanceNameAqua"
+    if enabled then
+      name = "NSAppearanceNameDarkAqua"
+    end
+    let app *void = msg_id_id(
+      objc_getClass("NSAppearance" as *char),
+      sel_registerName("appearanceNamed:" as *char),
+      ns_string(name)
+    )
+    if app != null then
+      msg_void_id(win, sel_registerName("setAppearance:" as *char), app)
+    end
+  end
+end
+
+pub fun appkit_set_always_on_top(win *void, enabled bool)
+  unsafe
+    if win == null then
+      return
+    end
+    let level int64 = 0
+    if enabled then
+      level = 3
+    end
+    msg_void_i64(win, sel_registerName("setLevel:" as *char), level)
+  end
+end
+
+pub fun appkit_set_shadow(win *void, enabled bool)
+  unsafe
+    if win == null then
+      return
+    end
+    let flag int8 = 0
+    if enabled then
+      flag = 1
+    end
+    msg_void_bool(win, sel_registerName("setHasShadow:" as *char), flag)
+  end
+end
+
+pub fun appkit_set_movable_by_background(win *void, enabled bool)
+  unsafe
+    if win == null then
+      return
+    end
+    let flag int8 = 0
+    if enabled then
+      flag = 1
+    end
+    msg_void_bool(win, sel_registerName("setMovableByWindowBackground:" as *char), flag)
+  end
+end
+
+pub fun appkit_show(app *void, win *void)
+  unsafe
+    if win == null ||
+       app == null then
+      return
+    end
+    msg_void_id(win, sel_registerName("makeKeyAndOrderFront:" as *char), null)
+    msg_void_bool(app, sel_registerName("activateIgnoringOtherApps:" as *char), 1)
+  end
+end
+
+pub fun appkit_hide(win *void)
+  unsafe
+    if win == null then
+      return
+    end
+    msg_void_id(win, sel_registerName("orderOut:" as *char), null)
+  end
+end
+
+pub fun appkit_is_visible(win *void) bool
+  unsafe
+    if win == null then
+      return false
+    end
+    return msg_bool(win, sel_registerName("isVisible" as *char)) != 0
+  end
+end
+
+pub fun appkit_is_miniaturized(win *void) bool
+  unsafe
+    if win == null then
+      return false
+    end
+    return msg_bool(win, sel_registerName("isMiniaturized" as *char)) != 0
+  end
+end
+
+pub fun appkit_create_mode() *void
+  unsafe
+    let pool *void = objc_autoreleasePoolPush()
+    let mode *void = ns_string("kCFRunLoopDefaultMode")
+    if mode != null then
+      msg_id(mode, sel_registerName("retain" as *char))
+    end
+    objc_autoreleasePoolPop(pool)
+    return mode
+  end
+end
+
+pub fun appkit_next_event(
+  app *void,
+  mode *void,
+  mut last_mods uint64,
+  mut out_type int64,
+  mut out_key int64,
+  mut out_btn int64,
+  mut out_x float,
+  mut out_y float,
+  mut out_sx float,
+  mut out_sy float
+) bool
+  out_type = 0
+  out_key = 0
+  out_btn = 0
+  out_x = 0.0
+  out_y = 0.0
+  out_sx = 0.0
+  out_sy = 0.0
+
+  unsafe
+    if app == null then
+      return false
+    end
+    let pool *void = objc_autoreleasePoolPush()
+    let use_mode *void = mode
+    if use_mode == null then
+      use_mode = ns_string("kCFRunLoopDefaultMode")
+    end
+    let mask uint64 = (-1) as uint64
+    let ev *void = msg_next_event(
+      app,
+      sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:" as *char),
+      mask,
+      null,
+      use_mode,
+      1
+    )
+    if ev == null then
+      msg_void(app, sel_registerName("updateWindows" as *char))
+      objc_autoreleasePoolPop(pool)
+      return false
+    end
+
+    let etype uint64 = msg_u64(ev, sel_registerName("type" as *char))
+    out_type = etype as int64
+
+    /*
+     * NSEventType:
+     *   LeftMouseDown=1, LeftMouseUp=2, RightMouseDown=3, RightMouseUp=4,
+     *   MouseMoved=5, LeftMouseDragged=6, RightMouseDragged=7,
+     *   KeyDown=10, KeyUp=11, FlagsChanged=12, ScrollWheel=22,
+     *   OtherMouseDown=25, OtherMouseUp=26, OtherMouseDragged=27
+     */
+    if etype == 10 ||
+       etype == 11 then
+      let kc uint16 = msg_u16(ev, sel_registerName("keyCode" as *char))
+      out_key = kc as int64
+    else if etype == 12 then
+      let kc uint16 = msg_u16(ev, sel_registerName("keyCode" as *char))
+      let mods uint64 = msg_u64(ev, sel_registerName("modifierFlags" as *char))
+      out_key = kc as int64
+
+      let bit uint64 = 0
+      if kc == 56 ||
+         kc == 60 then
+        bit = 131072
+      else if kc == 59 ||
+              kc == 62 then
+        bit = 262144
+      else if kc == 58 ||
+              kc == 61 then
+        bit = 524288
+      else if kc == 55 ||
+              kc == 54 then
+        bit = 1048576
+      else if kc == 57 then
+        bit = 65536
+      end
+
+      if bit > 0 then
+        let was_down bool = ((last_mods / bit) % 2) == 1
+        let is_down bool = ((mods / bit) % 2) == 1
+        if is_down &&
+           !was_down then
+          out_type = 10
+        else if !is_down &&
+                was_down then
+          out_type = 11
+        end
+      end
+      last_mods = mods
+    else if etype == 1 ||
+            etype == 2 then
+      let pt NSPoint = msg_point(ev, sel_registerName("locationInWindow" as *char))
+      out_btn = 1
+      out_x = pt.x
+      out_y = pt.y
+    else if etype == 3 ||
+            etype == 4 then
+      let pt NSPoint = msg_point(ev, sel_registerName("locationInWindow" as *char))
+      out_btn = 2
+      out_x = pt.x
+      out_y = pt.y
+    else if etype == 25 ||
+            etype == 26 then
+      let pt NSPoint = msg_point(ev, sel_registerName("locationInWindow" as *char))
+      out_btn = 3
+      out_x = pt.x
+      out_y = pt.y
+    else if etype == 5 then
+      /*
+       * When the pointer is outside the window, macOS can send NSMouseMoved
+       * with `ev.window == nil`, in which case `locationInWindow` returns
+       * global screen coordinates (origin at bottom-left of display).
+       */
+      let ev_win *void = msg_id(ev, sel_registerName("window" as *char))
+      if ev_win == null then
+        out_x = -1.0
+        out_y = -1.0
+      else
+        let pt NSPoint = msg_point(ev, sel_registerName("locationInWindow" as *char))
+        out_x = pt.x
+        out_y = pt.y
+      end
+    else if etype == 6 ||
+            etype == 7 ||
+            etype == 27 then
+      let pt NSPoint = msg_point(ev, sel_registerName("locationInWindow" as *char))
+      out_x = pt.x
+      out_y = pt.y
+    else if etype == 22 then
+      out_sx = msg_f64(ev, sel_registerName("scrollingDeltaX" as *char))
+      out_sy = msg_f64(ev, sel_registerName("scrollingDeltaY" as *char))
+    end
+
+    /*
+     * Skip forwarding plain non-Command key events to AppKit so macOS never
+     * plays the unhandled-key system beep when holding WASD/arrow keys.
+     */
+    let should_send bool = true
+    if etype == 10 ||
+       etype == 11 then
+      let kmods uint64 = msg_u64(ev, sel_registerName("modifierFlags" as *char))
+      let has_cmd bool = ((kmods / 1048576) % 2) == 1
+      if !has_cmd then
+        should_send = false
+      end
+    end
+    if should_send then
+      msg_void_id(app, sel_registerName("sendEvent:" as *char), ev)
+    end
+    objc_autoreleasePoolPop(pool)
+    return true
+  end
+end
+
+pub fun appkit_poll_events(app *void, mode *void)
+  unsafe
+    if app == null then
+      return
+    end
+    let pool *void = objc_autoreleasePoolPush()
+    let use_mode *void = mode
+    if use_mode == null then
+      use_mode = ns_string("kCFRunLoopDefaultMode")
+    end
+    let next_sel *void = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:" as *char)
+    let send_sel *void = sel_registerName("sendEvent:" as *char)
+    let mask uint64 = (-1) as uint64
+    while true do
+      let ev *void = msg_next_event(app, next_sel, mask, null, use_mode, 1)
+      if ev == null then
+        break
+      end
+      msg_void_id(app, send_sel, ev)
+    end
+    msg_void(app, sel_registerName("updateWindows" as *char))
+    objc_autoreleasePoolPop(pool)
+  end
+end
+
+pub fun appkit_close(win *void)
+  unsafe
+    if win == null then
+      return
+    end
+    msg_void(win, sel_registerName("close" as *char))
+  end
+end
+
+pub fun appkit_release(win *void)
+  unsafe
+    if win == null then
+      return
+    end
+    msg_void(win, sel_registerName("release" as *char))
+  end
+end
+
+pub fun appkit_get_content_view(win *void) *void
+  unsafe
+    if win == null then
+      return null
+    end
+    return msg_id(win, sel_registerName("contentView" as *char))
+  end
+end
+
+pub fun appkit_get_backing_scale(win *void) float
+  unsafe
+    if win == null then
+      return 1.0
+    end
+    let s float = msg_f64(win, sel_registerName("backingScaleFactor" as *char))
+    if s <= 0.0 then
+      return 1.0
+    end
+    return s
+  end
+end
+
+pub struct ResizeSlot
+  ctx *void
+  cb fun(*void, float, float)
+end
+
+fun appkit_on_window_resize(self *void, cmd *void, note *void)
+  unsafe
+    let win *void = msg_id(note, sel_registerName("object" as *char))
+    let key *void = ("wintx_rslot" as *char) as *void
+    let sp *ResizeSlot = objc_getAssociatedObject(self, key) as *ResizeSlot
+    if sp == null ||
+       win == null then
+      return
+    end
+    let w float = 0.0
+    let h float = 0.0
+    appkit_get_size(win, mut w, mut h)
+    if w > 0.0 &&
+       h > 0.0 then
+      let f fun(*void, float, float) = sp.cb
+      f(sp.ctx, w, h)
+    end
+  end
+end
+
+/*
+ * Attach an `NSWindowDelegate` so `cb(ctx, width, height)` fires live during
+ * macOS's modal drag-resize loop (preventing frozen/laggy resizing).
+ * `slot` must remain alive for the lifetime of the window.
+ */
+pub fun appkit_set_resize_callback(win *void, slot *ResizeSlot)
+  unsafe
+    if win == null ||
+       slot == null then
+      return
+    end
+    let cls *void = objc_getClass("WintxResizeDelegate" as *char)
+    if cls == null then
+      cls = objc_allocateClassPair(objc_getClass("NSObject" as *char), "WintxResizeDelegate" as *char, 0)
+      class_addMethod(cls, sel_registerName("windowDidResize:" as *char), appkit_on_window_resize as *void, "v@:@" as *char)
+      objc_registerClassPair(cls)
+    end
+    let del *void = msg_id(cls, sel_registerName("alloc" as *char))
+    del = msg_id(del, sel_registerName("init" as *char))
+    let key *void = ("wintx_rslot" as *char) as *void
+    objc_setAssociatedObject(del, key, slot as *void, 0)
+    msg_void_id(win, sel_registerName("setDelegate:" as *char), del)
+  end
+end
