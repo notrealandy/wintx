@@ -399,22 +399,6 @@ pub fun set_resize_slot(&win Window, slot *ResizeSlot)
   end
 end
 
-/*
- * Safe wrappers around AppKit's live-resize callback so applications never
- * need `unsafe` blocks or raw `*void` casts. `slot` must outlive the window.
- */
-pub fun make_resize_slot<T>(&state T, cb fun(*void, float, float)) ResizeSlot
-  unsafe
-    return ResizeSlot((&state) as *void, cb)
-  end
-end
-
-pub fun bind_resize(&win Window, &slot ResizeSlot)
-  unsafe
-    appkit:appkit_set_resize_callback(win.handle, &slot)
-  end
-end
-
 pub fun with_resize_ctx<T>(ctx *void, w float, h float, handler fun(mut T, float, float))
   unsafe
     let sp *T = ctx as *T
