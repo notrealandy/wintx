@@ -11,6 +11,7 @@ Right now it works on **macOS**. Windows and Linux can be added later without ch
 ## Quick Example
 
 ```tox
+import std:time
 import @toxlibs::wintx
 
 pub fun main()
@@ -28,9 +29,20 @@ pub fun main()
   /* 2. Show it on screen */
   win:show()
 
-  /* 3. Stay open until the user closes the window */
+  /* 3. Stay open until the user closes the window (60 Hz cap to save power) */
+  let ev Event = Event(EVENT_NONE, KEY_UNKNOWN, 0, MOUSE_NONE, 0.0, 0.0, 0.0, 0.0)
+
   while win:is_open() do
-    let ev Event = win:poll_event()
+    let frame_t0 int64 = time:now_ms()
+
+    while win:next_event(mut ev) do
+      /* handle ev */
+    end
+
+    let elapsed int64 = time:now_ms() - frame_t0
+    if elapsed < 16 then
+      time:sleep_ms(16 - elapsed)
+    end
   end
 
   /* 4. Clean up (also runs automatically on scope exit) */
