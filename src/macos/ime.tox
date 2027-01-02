@@ -1,0 +1,854 @@
+/*
+ * Native macOS NSTextInputClient implementation (`WintxTextView`).
+ *
+ * Registers an Objective-C `NSView` subclass conforming to `NSTextInputClient`
+ * so AppKit's `NSTextInputContext` handles:
+ *   - Ctrl+Cmd+Space Emoji & Symbols picker (inserts via `insertText:`)
+ *   - Japanese / Chinese / Korean IME composition & candidate popups
+ *   - Dead keys, Option+key symbols, and all OS keyboard layouts
+ *   - Hardware key-repeat with zero unhandled-key system beeps
+ */
+
+import libc
+
+extern fun objc_getClass(name *char) *void
+extern fun objc_getProtocol(name *char) *void
+extern fun sel_registerName(name *char) *void
+extern fun objc_allocateClassPair(super *void, name *char, extra uint64) *void
+extern fun class_addMethod(cls *void, sel *void, imp *void, types *char) int8
+extern fun class_addProtocol(cls *void, proto *void) int8
+extern fun objc_registerClassPair(cls *void)
+extern fun objc_setAssociatedObject(obj *void, key *void, val *void, policy uint64)
+extern fun objc_getAssociatedObject(obj *void, key *void) *void
+extern fun objc_autoreleasePoolPush() *void
+extern fun objc_autoreleasePoolPop(pool *void)
+
+extern fun objc_msgSend(self *void, op *void) *void as ime_msg_id
+extern fun objc_msgSend(self *void, op *void) int8 as ime_msg_bool
+extern fun objc_msgSend(self *void, op *void, sel *void) int8 as ime_msg_bool_sel
+extern fun objc_msgSend(self *void, op *void, val *void) *void as ime_msg_id_id
+extern fun objc_msgSend(self *void, op *void, val *void) int8 as ime_msg_bool_id
+extern fun objc_msgSend(self *void, op *void, val *void) as ime_msg_void_id
+extern fun objc_msgSend(self *void, op *void, val int64) as ime_msg_void_i64
+extern fun objc_msgSend(self *void, op *void, r ImeRect) *void as ime_msg_init_rect
+extern fun objc_msgSend(self *void, op *void, r ImeRect) ImeRect as ime_msg_rect_rect
+extern fun objc_msgSend(self *void, op *void, cstr *char) *void as ime_msg_id_cstr
+extern fun objc_msgSend(self *void, op *void, bytes *void, len uint64, enc uint64) *void as ime_init_bytes_len_enc
+extern fun objc_msgSend(self *void, op *void) as ime_msg_void
+extern fun objc_msgSend(self *void, op *void) uint16 as ime_msg_u16
+extern fun objc_msgSend(self *void, op *void) uint64 as ime_msg_u64
+extern fun objc_msgSend(self *void, op *void) float as ime_msg_f64
+extern fun objc_msgSend(self *void, op *void) ImePoint as ime_msg_point
+
+pub struct ImePoint
+  x float
+  y float
+end
+
+pub struct ImeSize
+  w float
+  h float
+end
+
+pub struct ImeRect
+  origin ImePoint
+  size ImeSize
+end
+
+pub struct ImeRange
+  loc uint64
+  len uint64
+end
+
+/*
+ * Mutable C-friendly buffer holding UTF-8 text delivered by AppKit IME
+ * callbacks (`insertText:` and `setMarkedText:`). Stored in a heap struct so
+ * Objective-C callbacks can safely mutate it without Tox borrow issues.
+ */
+pub struct ImeBuf
+  commit_ptr *char
+  commit_len int64
+  commit_cap int64
+  marked_ptr *char
+  marked_len int64
+  marked_cap int64
+  text_ptr *char
+  text_len int64
+  text_cap int64
+  sel_start int64
+  sel_len int64
+  win *void
+  tv *void
+  caret_x float
+  caret_y float
+  caret_h float
+  ime_enabled bool
+  ibeam_active bool
+  run_loop_active bool
+  last_mods uint64
+  ev_head int64
+  ev_tail int64
+  ev_types *int64
+  ev_keys *int64
+  ev_btns *int64
+  ev_xs *float
+  ev_ys *float
+  ev_sxs *float
+  ev_sys *float
+end
+
+fun ime_push_ev(etype int64, key int64, btn int64, x float, y float, sx float, sy float)
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null ||
+       b.ev_types == null then
+      return
+    end
+    let nxt int64 = (b.ev_head + 1) % 128
+    if nxt == b.ev_tail then
+      return
+    end
+    let h int64 = b.ev_head
+    let types *int64 = b.ev_types
+    let keys *int64 = b.ev_keys
+    let btns *int64 = b.ev_btns
+    let xs *float = b.ev_xs
+    let ys *float = b.ev_ys
+    let sxs *float = b.ev_sxs
+    let sys *float = b.ev_sys
+    types[h] = etype
+    keys[h] = key
+    btns[h] = btn
+    xs[h] = x
+    ys[h] = y
+    sxs[h] = sx
+    sys[h] = sy
+    b.ev_head = nxt
+  end
+end
+
+pub fun ime_pop_event(
+  mut out_type int64,
+  mut out_key int64,
+  mut out_btn int64,
+  mut out_x float,
+  mut out_y float,
+  mut out_sx float,
+  mut out_sy float
+) bool
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null ||
+       b.ev_types == null ||
+       b.ev_tail == b.ev_head then
+      return false
+    end
+    let t int64 = b.ev_tail
+    let types *int64 = b.ev_types
+    let keys *int64 = b.ev_keys
+    let btns *int64 = b.ev_btns
+    let xs *float = b.ev_xs
+    let ys *float = b.ev_ys
+    let sxs *float = b.ev_sxs
+    let sys *float = b.ev_sys
+    out_type = types[t]
+    out_key = keys[t]
+    out_btn = btns[t]
+    out_x = xs[t]
+    out_y = ys[t]
+    out_sx = sxs[t]
+    out_sy = sys[t]
+    b.ev_tail = (t + 1) % 128
+    return true
+  end
+end
+
+pub fun ime_set_run_loop_active(active bool)
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b != null then
+      b.run_loop_active = active
+    end
+  end
+end
+
+pub fun ime_is_run_loop_active() bool
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b != null then
+      return b.run_loop_active
+    end
+    return false
+  end
+end
+
+/*
+ * Retrieve the shared `ImeBuf*` attached to `NSApplication.sharedApplication`
+ * via ObjC associated object (avoids module-level pointer globals).
+ */
+fun ime_get_buf() *ImeBuf
+  unsafe
+    let app *void = ime_msg_id(objc_getClass("NSApplication" as *char), sel_registerName("sharedApplication" as *char))
+    if app == null then
+      return null
+    end
+    let key *void = ("wintx_ime_buf" as *char) as *void
+    return objc_getAssociatedObject(app, key) as *ImeBuf
+  end
+end
+
+fun ime_set_buf(bp *ImeBuf)
+  unsafe
+    let app *void = ime_msg_id(objc_getClass("NSApplication" as *char), sel_registerName("sharedApplication" as *char))
+    if app == null then
+      return
+    end
+    let key *void = ("wintx_ime_buf" as *char) as *void
+    objc_setAssociatedObject(app, key, bp as *void, 0)
+  end
+end
+
+/*
+ * Return a copied UTF-8 C string from either an `NSString` or an
+ * `NSAttributedString` argument passed by `NSTextInputClient`.
+ */
+fun ime_extract_utf8(obj *void, mut out_len int64) *char
+  out_len = 0
+  unsafe
+    if obj == null then
+      return null
+    end
+    let ns_str *void = obj
+    let has_str int8 = ime_msg_bool_sel(obj, sel_registerName("respondsToSelector:" as *char), sel_registerName("string" as *char))
+    if has_str != 0 then
+      ns_str = ime_msg_id(obj, sel_registerName("string" as *char))
+    end
+    if ns_str == null then
+      return null
+    end
+    let cstr *char = ime_msg_id(ns_str, sel_registerName("UTF8String" as *char)) as *char
+    if cstr == null then
+      return null
+    end
+    out_len = strlen(cstr)
+    return cstr
+  end
+end
+
+fun ime_append_commit(cstr *char, n int64)
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null ||
+       cstr == null ||
+       n <= 0 then
+      return
+    end
+    let need int64 = b.commit_len + n + 1
+    if need > b.commit_cap then
+      let new_cap int64 = b.commit_cap * 2
+      if new_cap < 256 then
+        new_cap = 256
+      end
+      if new_cap < need then
+        new_cap = need
+      end
+      let raw *void = malloc(new_cap)
+      if raw == null then
+        return
+      end
+      if b.commit_ptr != null &&
+         b.commit_len > 0 then
+        memcpy(raw, b.commit_ptr as *void, b.commit_len)
+      end
+      if b.commit_ptr != null then
+        free(b.commit_ptr as *void)
+      end
+      b.commit_ptr = raw as *char
+      b.commit_cap = new_cap
+    end
+    let dst *char = b.commit_ptr
+    let dst_off *void = ((dst as int64) + b.commit_len) as *void
+    memcpy(dst_off, cstr as *void, n)
+    b.commit_len = b.commit_len + n
+    let null_p *char = ((dst as int64) + b.commit_len) as *char
+    *null_p = 0 as char
+  end
+end
+
+fun ime_set_marked(cstr *char, n int64)
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null then
+      return
+    end
+    if cstr == null ||
+       n <= 0 then
+      b.marked_len = 0
+      return
+    end
+    let need int64 = n + 1
+    if need > b.marked_cap then
+      let new_cap int64 = 256
+      if new_cap < need then
+        new_cap = need
+      end
+      let raw *void = malloc(new_cap)
+      if raw == null then
+        return
+      end
+      if b.marked_ptr != null then
+        free(b.marked_ptr as *void)
+      end
+      b.marked_ptr = raw as *char
+      b.marked_cap = new_cap
+    end
+    memcpy(b.marked_ptr as *void, cstr as *void, n)
+    b.marked_len = n
+    let null_p *char = ((b.marked_ptr as int64) + n) as *char
+    *null_p = 0 as char
+  end
+end
+
+fun ime_accepts_first_responder(self *void, cmd *void) int8
+  return 1
+end
+
+fun ime_insert_text(self *void, cmd *void, obj *void, rng ImeRange)
+  let n int64 = 0
+  let cstr *char = ime_extract_utf8(obj, mut n)
+  if n > 0 then
+    ime_append_commit(cstr, n)
+  end
+  unsafe
+    ime_set_marked(null, 0)
+  end
+end
+
+fun ime_set_marked_text(self *void, cmd *void, obj *void, sel_r ImeRange, rep_r ImeRange)
+  let n int64 = 0
+  let cstr *char = ime_extract_utf8(obj, mut n)
+  ime_set_marked(cstr, n)
+end
+
+fun ime_unmark_text(self *void, cmd *void)
+  unsafe
+    ime_set_marked(null, 0)
+  end
+end
+
+fun ime_has_marked_text(self *void, cmd *void) int8
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b != null &&
+       b.marked_len > 0 then
+      return 1
+    end
+  end
+  return 0
+end
+
+fun ime_selected_range(self *void, cmd *void) ImeRange
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b != null then
+      return ImeRange(b.sel_start as uint64, b.sel_len as uint64)
+    end
+  end
+  return ImeRange(0, 0)
+end
+
+fun ime_marked_range(self *void, cmd *void) ImeRange
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b != null &&
+       b.marked_len > 0 then
+      return ImeRange(0, b.marked_len as uint64)
+    end
+  end
+  return ImeRange(9223372036854775807 as uint64, 0)
+end
+
+fun ime_attributed_substring(self *void, cmd *void, rng ImeRange, actual *void) *void
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null ||
+       b.text_ptr == null ||
+       b.text_len <= 0 then
+      return null
+    end
+    let cls_str *void = objc_getClass("NSString" as *char)
+    let ns_s *void = ime_msg_id(cls_str, sel_registerName("alloc" as *char))
+    ns_s = ime_init_bytes_len_enc(ns_s, sel_registerName("initWithBytes:length:encoding:" as *char), b.text_ptr as *void, b.text_len as uint64, 4)
+    if ns_s == null then
+      return null
+    end
+    ns_s = ime_msg_id(ns_s, sel_registerName("autorelease" as *char))
+    let cls_astr *void = objc_getClass("NSAttributedString" as *char)
+    let astr *void = ime_msg_id(cls_astr, sel_registerName("alloc" as *char))
+    astr = ime_msg_id_id(astr, sel_registerName("initWithString:" as *char), ns_s)
+    if astr == null then
+      return null
+    end
+    return ime_msg_id(astr, sel_registerName("autorelease" as *char))
+  end
+end
+
+fun ime_valid_attributes(self *void, cmd *void) *void
+  unsafe
+    return ime_msg_id(objc_getClass("NSArray" as *char), sel_registerName("array" as *char))
+  end
+end
+
+fun ime_first_rect(self *void, cmd *void, rng ImeRange, actual *void) ImeRect
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null ||
+       b.win == null then
+      return ImeRect(ImePoint(100.0, 100.0), ImeSize(2.0, 18.0))
+    end
+    let local_r ImeRect = ImeRect(ImePoint(b.caret_x, b.caret_y), ImeSize(2.0, b.caret_h))
+    return ime_msg_rect_rect(b.win, sel_registerName("convertRectToScreen:" as *char), local_r)
+  end
+end
+
+fun ime_char_index(self *void, cmd *void, pt ImePoint) uint64
+  return 0
+end
+
+fun ime_do_command(self *void, cmd *void, sel *void)
+end
+
+/*
+ * In `run_loop` mode, claim hit-testing so AppKit routes mouse/scroll/hover
+ * events directly through `WintxTextView`'s responder chain. In legacy poll
+ * mode, return `null` so nothing steals clicks from the window.
+ */
+fun ime_hit_test(self *void, cmd *void, pt ImePoint) *void
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b != null &&
+       b.run_loop_active then
+      return self
+    end
+    return null
+  end
+end
+
+fun ime_mouse_ev(ev *void, etype int64, btn int64)
+  unsafe
+    if ev == null then
+      return
+    end
+    let pt ImePoint = ime_msg_point(ev, sel_registerName("locationInWindow" as *char))
+    ime_push_ev(etype, 0, btn, pt.x, pt.y, 0.0, 0.0)
+  end
+end
+
+fun ime_mouse_down(self *void, cmd *void, ev *void)
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b != null &&
+       b.win != null then
+      ime_msg_bool_id(b.win, sel_registerName("makeFirstResponder:" as *char), self)
+    end
+  end
+  ime_mouse_ev(ev, 1, 1)
+end
+
+fun ime_mouse_up(self *void, cmd *void, ev *void)
+  ime_mouse_ev(ev, 2, 1)
+end
+
+fun ime_right_mouse_down(self *void, cmd *void, ev *void)
+  ime_mouse_ev(ev, 3, 2)
+end
+
+fun ime_right_mouse_up(self *void, cmd *void, ev *void)
+  ime_mouse_ev(ev, 4, 2)
+end
+
+fun ime_other_mouse_down(self *void, cmd *void, ev *void)
+  ime_mouse_ev(ev, 25, 3)
+end
+
+fun ime_other_mouse_up(self *void, cmd *void, ev *void)
+  ime_mouse_ev(ev, 26, 3)
+end
+
+fun ime_mouse_moved(self *void, cmd *void, ev *void)
+  ime_mouse_ev(ev, 5, 0)
+end
+
+fun ime_mouse_dragged(self *void, cmd *void, ev *void)
+  ime_mouse_ev(ev, 6, 0)
+end
+
+fun ime_scroll_wheel(self *void, cmd *void, ev *void)
+  unsafe
+    if ev == null then
+      return
+    end
+    let sx float = ime_msg_f64(ev, sel_registerName("scrollingDeltaX" as *char))
+    let sy float = ime_msg_f64(ev, sel_registerName("scrollingDeltaY" as *char))
+    ime_push_ev(22, 0, 0, 0.0, 0.0, sx, sy)
+  end
+end
+
+fun ime_flags_changed(self *void, cmd *void, ev *void)
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null ||
+       ev == null then
+      return
+    end
+    let kc uint16 = ime_msg_u16(ev, sel_registerName("keyCode" as *char))
+    let mods uint64 = ime_msg_u64(ev, sel_registerName("modifierFlags" as *char))
+    let bit uint64 = 0
+    if kc == 56 ||
+       kc == 60 then
+      bit = 131072
+    else if kc == 59 ||
+            kc == 62 then
+      bit = 262144
+    else if kc == 58 ||
+            kc == 61 then
+      bit = 524288
+    else if kc == 55 ||
+            kc == 54 then
+      bit = 1048576
+    else if kc == 57 then
+      bit = 65536
+    end
+    if bit > 0 then
+      let was_down bool = ((b.last_mods / bit) % 2) == 1
+      let is_down bool = ((mods / bit) % 2) == 1
+      if is_down &&
+         !was_down then
+        ime_push_ev(10, kc as int64, 0, 0.0, 0.0, 0.0, 0.0)
+      else if !is_down &&
+              was_down then
+        ime_push_ev(11, kc as int64, 0, 0.0, 0.0, 0.0, 0.0)
+      end
+    end
+    b.last_mods = mods
+  end
+end
+
+fun ime_key_up(self *void, cmd *void, ev *void)
+  unsafe
+    if ev == null then
+      return
+    end
+    let kc uint16 = ime_msg_u16(ev, sel_registerName("keyCode" as *char))
+    ime_push_ev(11, kc as int64, 0, 0.0, 0.0, 0.0, 0.0)
+  end
+end
+
+/*
+ * Native AppKit responder-chain `keyDown:` handler.
+ */
+fun ime_key_down(self *void, cmd *void, ev *void)
+  unsafe
+    if ev == null then
+      return
+    end
+    let kc uint16 = ime_msg_u16(ev, sel_registerName("keyCode" as *char))
+    let b *ImeBuf = ime_get_buf()
+    if b != null &&
+       b.run_loop_active then
+      ime_push_ev(10, kc as int64, 0, 0.0, 0.0, 0.0, 0.0)
+    end
+    let ctx *void = ime_msg_id(self, sel_registerName("inputContext" as *char))
+    if ctx != null then
+      ime_msg_bool_id(ctx, sel_registerName("handleEvent:" as *char), ev)
+    end
+  end
+end
+
+/*
+ * Register `WintxTextView` (once), attach it inside `win`'s content view, and
+ * make it the window's first responder so `NSTextInputContext` is active for
+ * emojis, CJK IME, dead keys, and all international keyboard layouts.
+ */
+pub fun ime_install(win *void, content_view *void, width float, height float) *void
+  unsafe
+    if win == null ||
+       content_view == null then
+      return null
+    end
+    let pool *void = objc_autoreleasePoolPush()
+
+    let existing *ImeBuf = ime_get_buf()
+    if existing == null then
+      let raw *void = malloc(sizeof(ImeBuf))
+      if raw != null then
+        let p_types *int64 = malloc(128 * 8) as *int64
+        let p_keys *int64 = malloc(128 * 8) as *int64
+        let p_btns *int64 = malloc(128 * 8) as *int64
+        let p_xs *float = malloc(128 * 8) as *float
+        let p_ys *float = malloc(128 * 8) as *float
+        let p_sxs *float = malloc(128 * 8) as *float
+        let p_sys *float = malloc(128 * 8) as *float
+        let bp *ImeBuf = raw as *ImeBuf
+        *bp = ImeBuf(null, 0, 0, null, 0, 0, null, 0, 0, 0, 0, win, null, 120.0, height - 100.0, 20.0, false, false, false, 0, 0, 0, p_types, p_keys, p_btns, p_xs, p_ys, p_sxs, p_sys)
+        ime_set_buf(bp)
+      end
+    else
+      existing.win = win
+    end
+
+    let cls *void = objc_getClass("WintxTextView" as *char)
+    if cls == null then
+      cls = objc_allocateClassPair(objc_getClass("NSView" as *char), "WintxTextView" as *char, 0)
+      let proto *void = objc_getProtocol("NSTextInputClient" as *char)
+      if proto != null then
+        class_addProtocol(cls, proto)
+      end
+      class_addMethod(cls, sel_registerName("acceptsFirstResponder" as *char), ime_accepts_first_responder as *void, "c@:" as *char)
+      class_addMethod(cls, sel_registerName("becomeFirstResponder" as *char), ime_accepts_first_responder as *void, "c@:" as *char)
+      class_addMethod(cls, sel_registerName("resignFirstResponder" as *char), ime_accepts_first_responder as *void, "c@:" as *char)
+      class_addMethod(cls, sel_registerName("insertText:replacementRange:" as *char), ime_insert_text as *void, "v@:@{_NSRange=QQ}" as *char)
+      class_addMethod(cls, sel_registerName("setMarkedText:selectedRange:replacementRange:" as *char), ime_set_marked_text as *void, "v@:@{_NSRange=QQ}{_NSRange=QQ}" as *char)
+      class_addMethod(cls, sel_registerName("unmarkText" as *char), ime_unmark_text as *void, "v@:" as *char)
+      class_addMethod(cls, sel_registerName("hasMarkedText" as *char), ime_has_marked_text as *void, "c@:" as *char)
+      class_addMethod(cls, sel_registerName("selectedRange" as *char), ime_selected_range as *void, "{_NSRange=QQ}@:" as *char)
+      class_addMethod(cls, sel_registerName("markedRange" as *char), ime_marked_range as *void, "{_NSRange=QQ}@:" as *char)
+      class_addMethod(cls, sel_registerName("attributedSubstringForProposedRange:actualRange:" as *char), ime_attributed_substring as *void, "@@:{_NSRange=QQ}^{_NSRange=QQ}" as *char)
+      class_addMethod(cls, sel_registerName("validAttributesForMarkedText" as *char), ime_valid_attributes as *void, "@@:" as *char)
+      class_addMethod(cls, sel_registerName("firstRectForCharacterRange:actualRange:" as *char), ime_first_rect as *void, "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}" as *char)
+      class_addMethod(cls, sel_registerName("characterIndexForPoint:" as *char), ime_char_index as *void, "Q@:{CGPoint=dd}" as *char)
+      class_addMethod(cls, sel_registerName("doCommandBySelector:" as *char), ime_do_command as *void, "v@::" as *char)
+      class_addMethod(cls, sel_registerName("hitTest:" as *char), ime_hit_test as *void, "@@:{CGPoint=dd}" as *char)
+      class_addMethod(cls, sel_registerName("mouseDown:" as *char), ime_mouse_down as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("mouseUp:" as *char), ime_mouse_up as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("rightMouseDown:" as *char), ime_right_mouse_down as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("rightMouseUp:" as *char), ime_right_mouse_up as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("otherMouseDown:" as *char), ime_other_mouse_down as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("otherMouseUp:" as *char), ime_other_mouse_up as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("mouseMoved:" as *char), ime_mouse_moved as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("mouseDragged:" as *char), ime_mouse_dragged as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("rightMouseDragged:" as *char), ime_mouse_dragged as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("otherMouseDragged:" as *char), ime_mouse_dragged as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("scrollWheel:" as *char), ime_scroll_wheel as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("flagsChanged:" as *char), ime_flags_changed as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("keyDown:" as *char), ime_key_down as *void, "v@:@" as *char)
+      class_addMethod(cls, sel_registerName("keyUp:" as *char), ime_key_up as *void, "v@:@" as *char)
+      objc_registerClassPair(cls)
+    end
+
+    let tv *void = ime_msg_id(cls, sel_registerName("alloc" as *char))
+    tv = ime_msg_init_rect(tv, sel_registerName("initWithFrame:" as *char), ImeRect(ImePoint(0.0, 0.0), ImeSize(width, height)))
+    ime_msg_void_i64(tv, sel_registerName("setAutoresizingMask:" as *char), 18)
+    ime_msg_void_id(content_view, sel_registerName("addSubview:" as *char), tv)
+    ime_msg_bool_id(win, sel_registerName("makeFirstResponder:" as *char), tv)
+
+    let b *ImeBuf = ime_get_buf()
+    if b != null then
+      b.tv = tv
+    end
+
+    objc_autoreleasePoolPop(pool)
+    return tv
+  end
+end
+
+/*
+ * Feed an `NSEvent` KeyDown into `WintxTextView`'s `NSTextInputContext`.
+ * Returns true if the IME handled the event.
+ */
+pub fun ime_handle_key_event(tv *void, ev *void) bool
+  unsafe
+    if tv == null ||
+       ev == null then
+      return false
+    end
+    let ctx *void = ime_msg_id(tv, sel_registerName("inputContext" as *char))
+    if ctx == null then
+      return false
+    end
+    let handled int8 = ime_msg_bool_id(ctx, sel_registerName("handleEvent:" as *char), ev)
+    return handled != 0
+  end
+end
+
+/*
+ * Drain and return any UTF-8 text committed by `insertText:` since the last
+ * call (emojis, CJK committed strings, dead keys, regular typing).
+ */
+pub fun ime_take_committed() string
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null ||
+       b.commit_len <= 0 ||
+       b.commit_ptr == null then
+      return ""
+    end
+    let tmp string = b.commit_ptr as string
+    let out string = tmp.copy()
+    b.commit_len = 0
+    let null_p *char = b.commit_ptr
+    *null_p = 0 as char
+    return out
+  end
+end
+
+/*
+ * Return the current active IME preedit/composition text (e.g. underlined
+ * Hiragana before committing Kanji).
+ */
+pub fun ime_get_marked() string
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null ||
+       b.marked_len <= 0 ||
+       b.marked_ptr == null then
+      return ""
+    end
+    let tmp string = b.marked_ptr as string
+    return tmp.copy()
+  end
+end
+
+/*
+ * Update the caret rectangle (in window top-down coordinates) so macOS positions
+ * the IME candidate window and emoji picker directly beside the text cursor.
+ */
+pub fun ime_set_caret_rect(x float, y float, h float, win_h float)
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null then
+      return
+    end
+    let new_y float = win_h - y - h
+    let moved bool = b.caret_x != x || b.caret_y != new_y || b.caret_h != h
+    b.caret_x = x
+    b.caret_y = new_y
+    b.caret_h = h
+    if moved &&
+       b.ime_enabled &&
+       b.tv != null then
+      let pool *void = objc_autoreleasePoolPush()
+      let ctx *void = ime_msg_id(b.tv, sel_registerName("inputContext" as *char))
+      if ctx != null then
+        ime_msg_void(ctx, sel_registerName("invalidateCharacterCoordinates" as *char))
+      end
+      objc_autoreleasePoolPop(pool)
+    end
+  end
+end
+
+/*
+ * Enable or disable IME forwarding (disabled automatically when no text input
+ * is focused so WASD/Space game controls never trigger IME).
+ */
+pub fun ime_set_enabled(enabled bool)
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null then
+      return
+    end
+    let changed bool = b.ime_enabled != enabled
+    b.ime_enabled = enabled
+    if !enabled then
+      b.marked_len = 0
+      b.text_len = 0
+      b.sel_start = 0
+      b.sel_len = 0
+    end
+    if changed &&
+       b.tv != null then
+      let pool *void = objc_autoreleasePoolPush()
+      if enabled &&
+         b.win != null then
+        ime_msg_bool_id(b.win, sel_registerName("makeFirstResponder:" as *char), b.tv)
+      end
+      let ctx *void = ime_msg_id(b.tv, sel_registerName("inputContext" as *char))
+      if ctx != null then
+        if enabled then
+          ime_msg_void(ctx, sel_registerName("activate" as *char))
+          ime_msg_void(ctx, sel_registerName("invalidateCharacterCoordinates" as *char))
+        else
+          ime_msg_void(ctx, sel_registerName("deactivate" as *char))
+        end
+      end
+      objc_autoreleasePoolPop(pool)
+    end
+  end
+end
+
+/*
+ * Sync the focused input's current UTF-8 text and selection range into the
+ * `NSTextInputClient` backing buffer so macOS IME can query surrounding text.
+ */
+pub fun ime_set_text_state(text string, sel_start int64, sel_len int64)
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null then
+      return
+    end
+    b.sel_start = sel_start
+    b.sel_len = sel_len
+    let n int64 = text.len
+    if n <= 0 then
+      b.text_len = 0
+      return
+    end
+    let need int64 = n + 1
+    if need > b.text_cap then
+      let new_cap int64 = 256
+      if new_cap < need then
+        new_cap = need * 2
+      end
+      let raw *void = malloc(new_cap)
+      if raw == null then
+        return
+      end
+      if b.text_ptr != null then
+        free(b.text_ptr as *void)
+      end
+      b.text_ptr = raw as *char
+      b.text_cap = new_cap
+    end
+    memcpy(b.text_ptr as *void, (text as *char) as *void, n)
+    b.text_len = n
+    let null_p *char = ((b.text_ptr as int64) + n) as *char
+    *null_p = 0 as char
+  end
+end
+
+/*
+ * Switch the macOS mouse cursor between the native I-beam (`NSCursor.IBeamCursor`)
+ * and standard arrow cursor (only invokes AppKit when the state changes).
+ */
+pub fun ime_set_ibeam_cursor(ibeam bool)
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null ||
+       b.ibeam_active == ibeam then
+      return
+    end
+    b.ibeam_active = ibeam
+    let pool *void = objc_autoreleasePoolPush()
+    let cls *void = objc_getClass("NSCursor" as *char)
+    let cur *void = null
+    if ibeam then
+      cur = ime_msg_id(cls, sel_registerName("IBeamCursor" as *char))
+    else
+      cur = ime_msg_id(cls, sel_registerName("arrowCursor" as *char))
+    end
+    if cur != null then
+      ime_msg_void(cur, sel_registerName("set" as *char))
+    end
+    objc_autoreleasePoolPop(pool)
+  end
+end
+
+pub fun ime_is_enabled() bool
+  unsafe
+    let b *ImeBuf = ime_get_buf()
+    if b == null then
+      return false
+    end
+    return b.ime_enabled
+  end
+end

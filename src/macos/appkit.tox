@@ -1,6 +1,7 @@
 @os("macos")
 @link("objc")
 @framework("AppKit")
+import macos:ime
 
 pub struct NSPoint
   x float
@@ -39,6 +40,11 @@ extern fun objc_msgSend(self *void, op *void) NSRect as msg_rect
 extern fun objc_msgSend(self *void, op *void) as msg_void
 extern fun objc_msgSend(self *void, op *void, val *char) *void as msg_id_cstr
 extern fun objc_msgSend(self *void, op *void, val *void) *void as msg_id_id
+extern fun objc_msgSend(self *void, op *void, a *void, b *void) int8 as msg_bool_id_id
+extern fun objc_msgSend(self *void, op *void, interval float, target *void, sel *void, info *void, repeats int8) *void as msg_timer_sched
+extern fun objc_msgSend(self *void, op *void, item *void, loc NSPoint, view *void) int8 as msg_popup_menu
+extern fun objc_msgSend(self *void, op *void, tag int64) as msg_void_tag
+extern fun objc_msgSend(self *void, op *void) int64 as msg_i64
 extern fun objc_msgSend(self *void, op *void, val int64) int8 as msg_bool_i64
 extern fun objc_msgSend(self *void, op *void, val *void) as msg_void_id
 extern fun objc_msgSend(self *void, op *void, val int8) as msg_void_bool
@@ -563,9 +569,101 @@ pub fun appkit_create_mode() *void
   end
 end
 
+/*
+ * Read plain UTF-8 text from the macOS general pasteboard (`NSPasteboard`).
+ */
+pub fun appkit_clipboard_get() string
+  unsafe
+    let pool *void = objc_autoreleasePoolPush()
+    let pb *void = msg_id(objc_getClass("NSPasteboard" as *char), sel_registerName("generalPasteboard" as *char))
+    let out string = ""
+    if pb != null then
+      let ptype *void = ns_string("public.utf8-plain-text")
+      let ns_str *void = msg_id_id(pb, sel_registerName("stringForType:" as *char), ptype)
+      if ns_str != null then
+        let cstr *char = msg_id(ns_str, sel_registerName("UTF8String" as *char)) as *char
+        if cstr != null then
+          let tmp string = cstr as string
+          out = tmp.copy()
+        end
+      end
+    end
+    objc_autoreleasePoolPop(pool)
+    return out
+  end
+end
+
+/*
+ * Replace the macOS general pasteboard contents with plain UTF-8 text.
+ */
+pub fun appkit_clipboard_set(text string)
+  unsafe
+    let pool *void = objc_autoreleasePoolPush()
+    let pb *void = msg_id(objc_getClass("NSPasteboard" as *char), sel_registerName("generalPasteboard" as *char))
+    if pb != null then
+      msg_void(pb, sel_registerName("clearContents" as *char))
+      let ptype *void = ns_string("public.utf8-plain-text")
+      let ns_val *void = ns_string(text)
+      msg_bool_id_id(pb, sel_registerName("setString:forType:" as *char), ns_val, ptype)
+    end
+    objc_autoreleasePoolPop(pool)
+  end
+end
+
+/*
+ * Ensure the application has a standard macOS `Edit` menu containing
+ * `Emoji & Symbols` (`orderFrontCharacterPalette:` bound to Ctrl+Cmd+Space)
+ * so macOS routes the shortcut through the real menu/responder chain like
+ * Zed, VS Code, Ghostty, and Chrome.
+ */
+pub fun appkit_ensure_edit_menu(app *void)
+  unsafe
+    if app == null then
+      return
+    end
+    let pool *void = objc_autoreleasePoolPush()
+    let main_menu *void = msg_id(app, sel_registerName("mainMenu" as *char))
+    if main_menu == null then
+      main_menu = msg_id(objc_getClass("NSMenu" as *char), sel_registerName("alloc" as *char))
+      main_menu = msg_id(main_menu, sel_registerName("init" as *char))
+      msg_void_id(app, sel_registerName("setMainMenu:" as *char), main_menu)
+    end
+
+    let edit_title *void = ns_string("Edit")
+    let existing *void = msg_id_id(main_menu, sel_registerName("itemWithTitle:" as *char), edit_title)
+    if existing != null then
+      objc_autoreleasePoolPop(pool)
+      return
+    end
+
+    let edit_item *void = msg_id(objc_getClass("NSMenuItem" as *char), sel_registerName("alloc" as *char))
+    edit_item = msg_id(edit_item, sel_registerName("init" as *char))
+    msg_void_id(main_menu, sel_registerName("addItem:" as *char), edit_item)
+
+    let edit_menu *void = msg_id(objc_getClass("NSMenu" as *char), sel_registerName("alloc" as *char))
+    edit_menu = msg_id_id(edit_menu, sel_registerName("initWithTitle:" as *char), edit_title)
+    msg_void_id(edit_item, sel_registerName("setSubmenu:" as *char), edit_menu)
+
+    let emoji_item *void = msg_id(objc_getClass("NSMenuItem" as *char), sel_registerName("alloc" as *char))
+    emoji_item = msg_init_menu_item(
+      emoji_item,
+      sel_registerName("initWithTitle:action:keyEquivalent:" as *char),
+      ns_string("Emoji & Symbols"),
+      sel_registerName("orderFrontCharacterPalette:" as *char),
+      ns_string(" ")
+    )
+    /* NSCommandKeyMask (1<<20) | NSControlKeyMask (1<<18) = 1310720 */
+    msg_void_i64(emoji_item, sel_registerName("setKeyEquivalentModifierMask:" as *char), 1310720)
+    msg_void_id(edit_menu, sel_registerName("addItem:" as *char), emoji_item)
+
+    objc_autoreleasePoolPop(pool)
+  end
+end
+
 pub fun appkit_next_event(
   app *void,
   mode *void,
+  tv *void,
   mut last_mods uint64,
   mut out_type int64,
   mut out_key int64,
@@ -573,7 +671,8 @@ pub fun appkit_next_event(
   mut out_x float,
   mut out_y float,
   mut out_sx float,
-  mut out_sy float
+  mut out_sy float,
+  mut out_text string
 ) bool
   out_type = 0
   out_key = 0
@@ -582,6 +681,7 @@ pub fun appkit_next_event(
   out_y = 0.0
   out_sx = 0.0
   out_sy = 0.0
+  out_text = ""
 
   unsafe
     if app == null then
@@ -621,6 +721,84 @@ pub fun appkit_next_event(
        etype == 11 then
       let kc uint16 = msg_u16(ev, sel_registerName("keyCode" as *char))
       out_key = kc as int64
+
+      if etype == 10 then
+        let kmods uint64 = msg_u64(ev, sel_registerName("modifierFlags" as *char))
+        let has_cmd bool = ((kmods / 1048576) % 2) == 1
+        let has_ctrl bool = ((kmods / 262144) % 2) == 1
+
+        /*
+         * Trigger the native macOS Emoji & Symbols picker on Ctrl+Cmd+Space
+         * (keyCode 49) targeting the focused `WintxTextView`.
+         */
+        if has_cmd &&
+           has_ctrl &&
+           kc == 49 then
+          if ime:ime_is_enabled() &&
+             tv != null then
+            let ev_win *void = msg_id(ev, sel_registerName("window" as *char))
+            if ev_win != null then
+              msg_void_id(ev_win, sel_registerName("makeFirstResponder:" as *char), tv)
+            end
+            let ctx *void = msg_id(tv, sel_registerName("inputContext" as *char))
+            if ctx != null then
+              msg_void(ctx, sel_registerName("activate" as *char))
+              msg_void(ctx, sel_registerName("invalidateCharacterCoordinates" as *char))
+            end
+            msg_void_id(app, sel_registerName("orderFrontCharacterPalette:" as *char), tv)
+          end
+          objc_autoreleasePoolPop(pool)
+          out_type = 0
+          return true
+        end
+
+        if ime:ime_is_enabled() &&
+           tv != null &&
+           !has_cmd &&
+           !has_ctrl then
+          ime:ime_handle_key_event(tv, ev)
+          let committed string = ime:ime_take_committed()
+          if committed.len > 0 then
+            out_text = committed
+          end
+          objc_autoreleasePoolPop(pool)
+          return true
+        end
+
+        if !has_cmd &&
+           !has_ctrl then
+          let ns_chars *void = msg_id(ev, sel_registerName("characters" as *char))
+          if ns_chars != null then
+            let cstr *char = msg_id(ns_chars, sel_registerName("UTF8String" as *char)) as *char
+            if cstr != null then
+              let raw_s string = cstr as string
+              if raw_s.len > 0 then
+                let b0 int64 = raw_s[0] as int64
+                if b0 < 0 then
+                  b0 = b0 + 256
+                end
+                let is_pua bool = false
+                if b0 == 239 &&
+                   raw_s.len >= 3 then
+                  let b1 int64 = raw_s[1] as int64
+                  if b1 < 0 then
+                    b1 = b1 + 256
+                  end
+                  if b1 >= 156 &&
+                     b1 <= 163 then
+                    is_pua = true
+                  end
+                end
+                if b0 >= 32 &&
+                   b0 != 127 &&
+                   !is_pua then
+                  out_text = raw_s.copy()
+                end
+              end
+            end
+          end
+        end
+      end
     else if etype == 12 then
       let kc uint16 = msg_u16(ev, sel_registerName("keyCode" as *char))
       let mods uint64 = msg_u64(ev, sel_registerName("modifierFlags" as *char))
@@ -788,6 +966,182 @@ end
 pub struct ResizeSlot
   ctx *void
   cb fun(*void, float, float)
+end
+
+/*
+ * Callback slot for `wintx:run_loop`, driven by a 60 Hz `NSTimer` inside
+ * macOS's real `[NSApp run]` event loop (same architecture as Zed/Chrome).
+ */
+pub struct RunLoopSlot
+  ctx *void
+  cb fun(*void)
+end
+
+fun appkit_on_timer(self *void, cmd *void, timer *void)
+  unsafe
+    let key *void = ("wintx_rlslot" as *char) as *void
+    let sp *RunLoopSlot = objc_getAssociatedObject(self, key) as *RunLoopSlot
+    if sp == null then
+      return
+    end
+    let f fun(*void) = sp.cb
+    f(sp.ctx)
+  end
+end
+
+/*
+ * Enter macOS's real `[NSApp run]` event loop with a standard `Edit` menu
+ * (`Emoji & Symbols`) and a 60 Hz repeating `NSTimer` invoking `slot.cb`.
+ */
+pub fun appkit_run_loop(app *void, win *void, tv *void, slot *RunLoopSlot)
+  unsafe
+    if app == null ||
+       win == null ||
+       slot == null then
+      return
+    end
+    let pool *void = objc_autoreleasePoolPush()
+
+    appkit_ensure_edit_menu(app)
+    ime:ime_set_run_loop_active(true)
+    msg_void_bool(win, sel_registerName("setAcceptsMouseMovedEvents:" as *char), 1)
+
+    /*
+     * Ensure `WintxTextView` sits above any Metal/OpenGL subview added by
+     * `drwtx:new()` after `wintx:create()`, so AppKit routes mouse clicks,
+     * drags, hover moves, and scrollWheel events straight to `WintxTextView`.
+     */
+    if tv != null then
+      let cv *void = appkit_get_content_view(win)
+      if cv != null then
+        msg_id(tv, sel_registerName("retain" as *char))
+        msg_void(tv, sel_registerName("removeFromSuperview" as *char))
+        msg_void_id(cv, sel_registerName("addSubview:" as *char), tv)
+        msg_void(tv, sel_registerName("release" as *char))
+      end
+      msg_void_id(win, sel_registerName("makeFirstResponder:" as *char), tv)
+    end
+
+    let cls *void = objc_getClass("WintxTimerTarget" as *char)
+    if cls == null then
+      cls = objc_allocateClassPair(objc_getClass("NSObject" as *char), "WintxTimerTarget" as *char, 0)
+      class_addMethod(cls, sel_registerName("tick:" as *char), appkit_on_timer as *void, "v@:@" as *char)
+      objc_registerClassPair(cls)
+    end
+
+    let tgt *void = msg_id(cls, sel_registerName("alloc" as *char))
+    tgt = msg_id(tgt, sel_registerName("init" as *char))
+    let key *void = ("wintx_rlslot" as *char) as *void
+    objc_setAssociatedObject(tgt, key, slot as *void, 0)
+
+    let timer *void = msg_timer_sched(
+      objc_getClass("NSTimer" as *char),
+      sel_registerName("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:" as *char),
+      1.0 / 60.0,
+      tgt,
+      sel_registerName("tick:" as *char),
+      null,
+      1
+    )
+
+    msg_void(app, sel_registerName("run" as *char))
+
+    ime:ime_set_run_loop_active(false)
+    if timer != null then
+      msg_void(timer, sel_registerName("invalidate" as *char))
+    end
+    objc_autoreleasePoolPop(pool)
+  end
+end
+
+fun appkit_on_ctx_menu(self *void, cmd *void, sender *void)
+  unsafe
+    if sender == null then
+      return
+    end
+    let tag int64 = msg_i64(sender, sel_registerName("tag" as *char))
+    let key *void = ("wintx_ctx_act" as *char) as *void
+    let out_p *int64 = objc_getAssociatedObject(self, key) as *int64
+    if out_p != null then
+      *out_p = tag
+    end
+  end
+end
+
+/*
+ * Pop up a native macOS `NSMenu` (Cut / Copy / Paste / Select All) at the
+ * current mouse position. Returns 1=Cut, 2=Copy, 3=Paste, 4=Select All, or 0.
+ */
+pub fun appkit_show_text_context_menu(has_sel bool) int64
+  unsafe
+    let pool *void = objc_autoreleasePoolPush()
+    let menu *void = msg_id(objc_getClass("NSMenu" as *char), sel_registerName("alloc" as *char))
+    menu = msg_id_id(menu, sel_registerName("initWithTitle:" as *char), ns_string(""))
+    msg_void_bool(menu, sel_registerName("setAutoenablesItems:" as *char), 0)
+
+    let cls *void = objc_getClass("WintxCtxTarget" as *char)
+    if cls == null then
+      cls = objc_allocateClassPair(objc_getClass("NSObject" as *char), "WintxCtxTarget" as *char, 0)
+      class_addMethod(cls, sel_registerName("pick:" as *char), appkit_on_ctx_menu as *void, "v@:@" as *char)
+      objc_registerClassPair(cls)
+    end
+
+    let tgt *void = msg_id(cls, sel_registerName("alloc" as *char))
+    tgt = msg_id(tgt, sel_registerName("init" as *char))
+    let chosen int64 = 0
+    let key *void = ("wintx_ctx_act" as *char) as *void
+    objc_setAssociatedObject(tgt, key, (&chosen) as *void, 0)
+
+    let titles [4]string
+    let tags [4]int64
+    titles[0] = "Cut"
+    titles[1] = "Copy"
+    titles[2] = "Paste"
+    titles[3] = "Select All"
+    tags[0] = 1
+    tags[1] = 2
+    tags[2] = 3
+    tags[3] = 4
+
+    let pick_sel *void = sel_registerName("pick:" as *char)
+    let init_sel *void = sel_registerName("initWithTitle:action:keyEquivalent:" as *char)
+    let set_tgt_sel *void = sel_registerName("setTarget:" as *char)
+    let set_tag_sel *void = sel_registerName("setTag:" as *char)
+    let set_en_sel *void = sel_registerName("setEnabled:" as *char)
+    let add_sel *void = sel_registerName("addItem:" as *char)
+
+    for i in 0..4 do
+      if i == 3 then
+        let sep *void = msg_id(objc_getClass("NSMenuItem" as *char), sel_registerName("separatorItem" as *char))
+        msg_void_id(menu, add_sel, sep)
+      end
+      let it *void = msg_id(objc_getClass("NSMenuItem" as *char), sel_registerName("alloc" as *char))
+      it = msg_init_menu_item(it, init_sel, ns_string(titles[i]), pick_sel, ns_string(""))
+      msg_void_id(it, set_tgt_sel, tgt)
+      msg_void_tag(it, set_tag_sel, tags[i])
+      if (i == 0 || i == 1) &&
+         !has_sel then
+        msg_void_bool(it, set_en_sel, 0)
+      else
+        msg_void_bool(it, set_en_sel, 1)
+      end
+      msg_void_id(menu, add_sel, it)
+    end
+
+    let loc NSPoint = msg_point(objc_getClass("NSEvent" as *char), sel_registerName("mouseLocation" as *char))
+    msg_popup_menu(menu, sel_registerName("popUpMenuPositioningItem:atLocation:inView:" as *char), null, loc, null)
+    objc_autoreleasePoolPop(pool)
+    return chosen
+  end
+end
+
+pub fun appkit_stop_loop(app *void)
+  unsafe
+    if app == null then
+      return
+    end
+    msg_void_id(app, sel_registerName("stop:" as *char), null)
+  end
 end
 
 fun appkit_on_window_resize(self *void, cmd *void, note *void)

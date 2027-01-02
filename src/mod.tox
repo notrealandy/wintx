@@ -1,4 +1,6 @@
+import libc
 import macos:appkit
+import macos:ime
 
 pub enum EventKind
   EVENT_NONE = 0
@@ -161,6 +163,7 @@ pub struct Window
   handle *void
   app_handle *void
   mode_handle *void
+  text_view *void
   title string
   x float
   y float
@@ -169,6 +172,7 @@ pub struct Window
   resizable bool
   is_open bool
   last_mods uint64
+  last_text string
 end
 
 pub fun new() WindowConfig
@@ -306,7 +310,9 @@ pub fun create(&cfg WindowConfig) Window
     )
     appkit:appkit_set_icon(app, "assets/icon.png")
 
-    let win Window = Window(handle, app, mode, cfg.title, cfg.x, cfg.y, cfg.width, cfg.height, cfg.resizable, true, 0)
+    let cv *void = appkit:appkit_get_content_view(handle)
+    let tv *void = ime:ime_install(handle, cv, cfg.width, cfg.height)
+    let win Window = Window(handle, app, mode, tv, cfg.title, cfg.x, cfg.y, cfg.width, cfg.height, cfg.resizable, true, 0, "")
 
     if cfg.is_centered then
       appkit:appkit_center(handle)
@@ -588,6 +594,16 @@ pub fun hide(&win Window)
 end
 
 pub fun poll_event(mut win Window) Event
+  /*
+   * Surface text committed asynchronously by AppKit IME or the Emoji Picker
+   * (`insertText:`) even when no `KeyDown` event accompanied it.
+   */
+  let async_txt string = ime:ime_take_committed()
+  if async_txt.len > 0 then
+    win.last_text = async_txt
+    return Event(EVENT_KEY_DOWN, KEY_UNKNOWN, 0, MOUSE_NONE, 0.0, 0.0, 0.0, 0.0)
+  end
+
   while true do
     let raw_type int64 = 0
     let key int64 = 0
@@ -598,21 +614,40 @@ pub fun poll_event(mut win Window) Event
     let sy float = 0.0
 
     let mods uint64 = win.last_mods
+    let txt string = ""
+
+    let got bool = false
 
     unsafe
-      let got bool = appkit:appkit_next_event(
-        win.app_handle,
-        win.mode_handle,
-        mut mods,
-        mut raw_type,
-        mut key,
-        mut btn,
-        mut mx,
-        mut my,
-        mut sx,
-        mut sy
-      )
-      win.last_mods = mods
+      if ime:ime_is_run_loop_active() then
+        win.last_text = ""
+        got = ime:ime_pop_event(
+          mut raw_type,
+          mut key,
+          mut btn,
+          mut mx,
+          mut my,
+          mut sx,
+          mut sy
+        )
+      else
+        got = appkit:appkit_next_event(
+          win.app_handle,
+          win.mode_handle,
+          win.text_view,
+          mut mods,
+          mut raw_type,
+          mut key,
+          mut btn,
+          mut mx,
+          mut my,
+          mut sx,
+          mut sy,
+          mut txt
+        )
+        win.last_mods = mods
+        win.last_text = txt
+      end
 
       if win.is_open &&
          !appkit:appkit_is_visible(win.handle) &&
@@ -1021,6 +1056,145 @@ end
 
 pub fun is_open(&win Window) bool
   return win.is_open
+end
+
+/*
+ * Return the native OS-translated UTF-8 text produced by the most recent
+ * `EVENT_KEY_DOWN` event (honors keyboard layout, Shift, Option, accents).
+ */
+pub fun event_text(&win Window) string
+  let t string = win.last_text
+  return t.copy()
+end
+
+/*
+ * Read plain UTF-8 text from the OS clipboard.
+ */
+pub fun clipboard_get() string
+  return appkit:appkit_clipboard_get()
+end
+
+/*
+ * Write plain UTF-8 text to the OS clipboard.
+ */
+pub fun clipboard_set(text string)
+  appkit:appkit_clipboard_set(text)
+end
+
+/*
+ * Enable or disable native IME composition (`NSTextInputClient`).
+ */
+pub fun set_ime_enabled(enabled bool)
+  ime:ime_set_enabled(enabled)
+end
+
+/*
+ * Update the caret rectangle (top-down window coords) so macOS positions IME
+ * candidate popups and the Emoji Picker right next to the text cursor.
+ */
+/*
+ * Helper invoked from `RunLoopSlot.cb` to cast the opaque context back to
+ * `mut T` safely in one place.
+ */
+pub fun with_run_ctx<T>(ctx *void, cb fun(mut T))
+  unsafe
+    let sp *T = ctx as *T
+    if sp == null then
+      return
+    end
+    let val T = *sp
+    cb(mut val)
+    *sp = val
+  end
+end
+
+/*
+ * Run the window using macOS's native `[NSApp run]` event loop with a 60 Hz
+ * `NSTimer` and standard `Edit` menu (`Emoji & Symbols`). Required for full
+ * native Emoji popover, language-switch pill, and CJK IME integration.
+ */
+pub fun run_loop(mut win Window, slot *RunLoopSlot)
+  unsafe
+    appkit:appkit_run_loop(win.app_handle, win.handle, win.text_view, slot)
+  end
+end
+
+/*
+ * Safe zero-`unsafe` resize callback binding. Heap-allocates the 16-byte
+ * `ResizeSlot` once per window so it outlives this call, and relies on
+ * real `&T` / `mut T` pass-by-reference so `ctx` points to the caller's live
+ * state struct.
+ */
+pub fun bind_resize<T>(&win Window, mut ctx T, cb fun(*void, float, float))
+  unsafe
+    let raw *void = libc:malloc(sizeof(ResizeSlot))
+    if raw == null then
+      return
+    end
+    let rslot *ResizeSlot = raw as *ResizeSlot
+    *rslot = ResizeSlot((&ctx) as *void, cb)
+    appkit:appkit_set_resize_callback(win.handle, rslot)
+  end
+end
+
+/*
+ * Safe zero-`unsafe` `[NSApp run]` event loop entrypoint. Heap-allocates the
+ * 16-byte `RunLoopSlot` once for the window lifetime and invokes `cb` at 60 Hz
+ * inside macOS's real event loop.
+ */
+pub fun run<T>(mut win Window, mut ctx T, cb fun(*void))
+  unsafe
+    let raw *void = libc:malloc(sizeof(RunLoopSlot))
+    if raw == null then
+      return
+    end
+    let lslot *RunLoopSlot = raw as *RunLoopSlot
+    *lslot = RunLoopSlot((&ctx) as *void, cb)
+    appkit:appkit_run_loop(win.app_handle, win.handle, win.text_view, lslot)
+    libc:free(raw)
+  end
+end
+
+/*
+ * Stop a running `wintx:run_loop`.
+ */
+pub fun stop_loop(mut win Window)
+  unsafe
+    appkit:appkit_stop_loop(win.app_handle)
+  end
+end
+
+pub fun set_ime_caret_rect(x float, y float, h float, win_h float)
+  ime:ime_set_caret_rect(x, y, h, win_h)
+end
+
+/*
+ * Return the active IME preedit/composition text (e.g. underlined Hiragana).
+ */
+pub fun ime_marked_text() string
+  return ime:ime_get_marked()
+end
+
+/*
+ * Sync the focused input's text and selection range into `NSTextInputClient`.
+ */
+pub fun set_ime_text_state(text string, sel_start int64, sel_len int64)
+  ime:ime_set_text_state(text, sel_start, sel_len)
+end
+
+/*
+ * Toggle the native macOS I-beam cursor when hovering text inputs.
+ */
+pub fun set_ibeam_cursor(ibeam bool)
+  ime:ime_set_ibeam_cursor(ibeam)
+end
+
+/*
+ * Display a native macOS Cut / Copy / Paste / Select All context menu at the
+ * current mouse position. Returns 1=Cut, 2=Copy, 3=Paste, 4=Select All, or 0.
+ */
+pub fun show_text_context_menu(has_sel bool) int64
+  return appkit:appkit_show_text_context_menu(has_sel)
 end
 
 pub fun close(mut win Window)
